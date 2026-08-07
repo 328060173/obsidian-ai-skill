@@ -1,0 +1,543 @@
+"""Filesystem Executor — the ONLY module that mutates the vault.
+
+Layer 4. Implements the atomic, hash-guarded write pipeline:
+
+    1. Hash Check 1  — record ``before_hash`` of every target (SHA256; None if new).
+    2. (AI analysis + Policy verdict + user confirmation happen BEFORE this call.)
+    3. Hash Check 2  — re-read each target right before writing. If the hash differs
+                       from Check 1 (or a brand-new file now exists), ABORT with an
+                       error and write nothing — the user edited the file mid-flow.
+    4. Backup        — physical snapshot via ``backup.snapshot``.
+    5. Apply         — write / append / delete / move / rename / merge + backlinks.
+    6. Hash after    — compute ``after_hash``.
+    7. History       — record the transaction via ``history.record``.
+
+CLI subcommands (all stdlib, no AI required — basic CRUD works in degradation mode):
+    read / search / create / append / update / delete / move / rename / merge
+    apply --decision-file <path>   # entry point for the two-stage AI flow
+
+Path traversal is guarded by ``vault.resolve``; every target is forced inside the vault.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any, Iterable, List, Tuple
+
+import backup
+import frontmatter as fm
+import history
+import vault
+from util import ensure_dir, gen_operation_id, sha256_file
+
+# --------------------------------------------------------------------------- #
+# Backlink helpers (Obsidian [[wikilinks]])
+# --------------------------------------------------------------------------- #
+WIKILINK_RE = re.compile(r"\[\[([^\[\]|#]+)([#|][^\[\]]*)?\]\]")
+
+
+def note_basename(path: Path) -> str:
+    return path.stem
+
+
+def iter_vault_notes() -> Iterable[Path]:
+    root = vault.vault_root()
+    if not root.exists():
+        return []
+    out = []
+    for p in root.rglob("*.md"):
+        if vault.is_inside_ai_dir(p):
+            continue
+        out.append(p)
+    return out
+
+
+def find_backlink_files(name: str) -> List[Path]:
+    """Return vault notes whose body references ``[[name]]`` (basename alias)."""
+    hits = []
+    target = name.strip()
+    for p in iter_vault_notes():
+        try:
+            text = p.read_text(encoding="utf-8")
+        except Exception:
+            continue
+        for m in WIKILINK_RE.finditer(text):
+            if m.group(1).strip() == target:
+                hits.append(p)
+                break
+    return hits
+
+
+def rewrite_backlinks(files: Iterable[Path], old_name: str, new_name: str) -> List[Path]:
+    """Rewrite ``[[old]]``→``[[new]]`` (incl. ``#``/``|`` suffixes) in the given files."""
+    changed: List[Path] = []
+    old, new = old_name.strip(), new_name.strip()
+    if old == new:
+        return changed
+    for p in files:
+        try:
+            text = p.read_text(encoding="utf-8")
+        except Exception:
+            continue
+
+        def _sub(m: "re.Match") -> str:
+            if m.group(1).strip() == old:
+                return f"[[{new}{m.group(2) or ''}]]"
+            return m.group(0)
+
+        new_text = WIKILINK_RE.sub(_sub, text)
+        if new_text != text:
+            p.write_text(new_text, encoding="utf-8")
+            changed.append(p)
+    return changed
+
+
+# --------------------------------------------------------------------------- #
+# Hash-check pipeline
+# --------------------------------------------------------------------------- #
+class HashMismatchError(Exception):
+    """Raised at Hash Check 2 when a file changed during the confirmation window."""
+
+
+def _hash_or_none(p: Path) -> "str | None":
+    return sha256_file(p) if p.exists() else None
+
+
+def _snapshot_hashes(targets: List[Path]) -> List["str | None"]:
+    return [_hash_or_none(p) for p in targets]
+
+
+def _verify_hashes(targets: List[Path], before: List["str | None"]) -> None:
+    """Hash Check 2. Raise HashMismatchError if any target drifted since Check 1."""
+    for p, h0 in zip(targets, before):
+        now = _hash_or_none(p)
+        if now != h0:
+            raise HashMismatchError(
+                f"File '{p}' changed during the confirmation window "
+                f"(before={h0}, now={now}). Aborting to avoid clobbering your edit."
+            )
+
+
+# --------------------------------------------------------------------------- #
+# Mutation primitives (called only after hash checks + backup)
+# --------------------------------------------------------------------------- #
+def _write_create(target: Path, content: str, meta: dict) -> str:
+    ensure_dir(target.parent)
+    body = fm.ensure_frontmatter(content, fm.build_frontmatter(
+        summary=meta.get("summary", ""),
+        change_summary=meta.get("change_summary", ""),
+        tags=meta.get("tags") or [],
+        outline=meta.get("outline") or [],
+    ))
+    target.write_text(body, encoding="utf-8")
+    return sha256_file(target)
+
+
+def _write_update(target: Path, content: str, meta: dict) -> str:
+    body = fm.ensure_frontmatter(content, fm.build_frontmatter(
+        summary=meta.get("summary", ""),
+        change_summary=meta.get("change_summary", ""),
+        tags=meta.get("tags") or [],
+        outline=meta.get("outline") or [],
+        created=fm.split_frontmatter(target.read_text(encoding="utf-8"))[0].get("created")
+        if target.exists() else None,
+    ))
+    target.write_text(body, encoding="utf-8")
+    return sha256_file(target)
+
+
+def _write_append(target: Path, content: str) -> str:
+    existing = target.read_text(encoding="utf-8") if target.exists() else ""
+    if existing and not existing.endswith("\n"):
+        existing += "\n"
+    target.write_text(existing + content, encoding="utf-8")
+    return sha256_file(target)
+
+
+# --------------------------------------------------------------------------- #
+# Core pipeline — resolve → (prepare stamps before_hash) → apply
+# --------------------------------------------------------------------------- #
+ACTIONS = {"CREATE", "APPEND", "UPDATE", "MERGE", "NO_CHANGE", "MOVE", "DELETE", "RENAME"}
+
+
+def _resolve_targets(decision: dict) -> "tuple[list[Path], list[Path], str | None, str | None]":
+    """Resolve the full target set (primary + backlink files) and stamp absolute paths
+    back into the decision for later mutation. Returns (targets, backlink_files,
+    old_name, new_name)."""
+    action = (decision.get("action") or "").upper()
+    primary = decision.get("target") or decision.get("path")
+    targets: List[Path] = []
+    backlink_files: List[Path] = []
+    old_name = new_name = None
+
+    if action in ("MOVE", "RENAME"):
+        if action == "RENAME":
+            if not primary or not decision.get("new_name"):
+                raise ValueError("RENAME requires 'target' and 'new_name'.")
+            src = vault.resolve(primary)
+            nm = str(decision["new_name"])
+            dst = src.with_name(nm if nm.endswith(".md") else nm + ".md")
+        else:  # MOVE
+            if not primary or not decision.get("destination"):
+                raise ValueError("MOVE requires 'target' and 'destination'.")
+            src = vault.resolve(primary)
+            dst = vault.resolve(decision["destination"])
+        old_name = note_basename(src)
+        new_name = note_basename(dst)
+        targets = [src]
+        if old_name != new_name:
+            backlink_files = find_backlink_files(old_name)
+            targets.extend(backlink_files)
+        decision["_src"] = str(src)
+        decision["_dst"] = str(dst)
+    elif action == "MERGE":
+        absorbed = decision.get("absorbed")
+        survivor = decision.get("survivor")
+        if not absorbed or not survivor:
+            raise ValueError("MERGE requires 'absorbed' and 'survivor'.")
+        absorbed_p = vault.resolve(absorbed)
+        survivor_p = vault.resolve(survivor)
+        old_name = note_basename(absorbed_p)
+        new_name = note_basename(survivor_p)
+        targets = [absorbed_p, survivor_p]
+        if old_name != new_name:
+            backlink_files = find_backlink_files(old_name)
+            targets.extend(backlink_files)
+        decision["_absorbed"] = str(absorbed_p)
+        decision["_survivor"] = str(survivor_p)
+    elif action == "DELETE":
+        if not primary:
+            raise ValueError("DELETE requires 'target'.")
+        targets = [vault.resolve(primary)]
+    else:  # CREATE / APPEND / UPDATE
+        if not primary:
+            raise ValueError(f"{action} requires 'target'.")
+        targets = [vault.resolve(primary)]
+    return targets, backlink_files, old_name, new_name
+
+
+def prepare_decision(decision: dict) -> dict:
+    """Hash Check 1: resolve targets and stamp ``_before_hash`` into the decision.
+
+    Called BEFORE AI plan / user confirmation, so that ``apply`` can later re-verify the
+    file hasn't been edited during the confirmation window. Returns the enriched decision
+    (also mutates it in place). Safe to call on a NO_CHANGE decision (no-op).
+    """
+    action = (decision.get("action") or "").upper()
+    if action not in ACTIONS:
+        raise ValueError(f"Unknown action '{action}'. Expected one of {sorted(ACTIONS)}.")
+    if action == "NO_CHANGE":
+        decision["_before_hash"] = []
+        return decision
+    targets, _, _, _ = _resolve_targets(decision)
+    decision["_before_hash"] = _snapshot_hashes(targets)
+    return decision
+
+
+def apply_decision(decision: dict) -> dict:
+    """Execute an approved decision through the atomic pipeline. Returns a summary dict.
+
+    If the decision carries ``_before_hash`` (from ``prepare_decision``), that is treated
+    as Hash Check 1 and re-verified now (Hash Check 2) — this is the path that catches
+    user edits made during the confirmation window. If absent (CRUD subcommands with no
+    window), Check 1 is computed inline and Check 2 runs immediately after.
+    """
+    action = (decision.get("action") or "").upper()
+    if action not in ACTIONS:
+        raise ValueError(f"Unknown action '{action}'. Expected one of {sorted(ACTIONS)}.")
+    if action == "NO_CHANGE":
+        return {"operation_id": None, "action": action, "status": "no_change", "target_files": []}
+
+    targets, backlink_files, old_name, new_name = _resolve_targets(decision)
+
+    # ---- Hash Check 1 ----
+    if "_before_hash" in decision:
+        before_hashes = decision["_before_hash"]
+        # re-resolve order matches prepare; if the set drifted in length, treat as mismatch
+        if len(before_hashes) != len(targets):
+            raise HashMismatchError(
+                "Target set changed between prepare and apply (backlinks shifted). Aborting."
+            )
+    else:
+        before_hashes = _snapshot_hashes(targets)
+
+    # ---- Hash Check 2 (immediately before write) — catches mid-window user edits ----
+    _verify_hashes(targets, before_hashes)
+
+    # ---- Backup ----
+    op_id = gen_operation_id()
+    backup.snapshot(op_id, targets)
+
+    # ---- Apply mutation ----
+    try:
+        after_hashes = _mutate(action, decision, targets, backlink_files, old_name, new_name)
+        status = "completed"
+    except Exception as e:
+        history.record(
+            op_id=op_id,
+            action=action,
+            target_files=targets,
+            before_hash=before_hashes,
+            after_hash=None,
+            status=f"failed: {e}",
+        )
+        raise
+
+    # ---- History ----
+    history.record(
+        op_id=op_id,
+        action=action,
+        target_files=targets,
+        before_hash=before_hashes,
+        after_hash=after_hashes,
+        status=status,
+        extra={"backlink_files": [str(p) for p in backlink_files]},
+    )
+    return {
+        "operation_id": op_id,
+        "action": action,
+        "status": status,
+        "target_files": [str(p) for p in targets],
+        "before_hash": before_hashes,
+        "after_hash": after_hashes,
+    }
+
+
+def _mutate(
+    action: str,
+    decision: dict,
+    targets: List[Path],
+    backlink_files: List[Path],
+    old_name: "str | None",
+    new_name: "str | None",
+) -> List["str | None"]:
+    meta = decision
+    content = decision.get("content") or decision.get("patch") or ""
+
+    if action == "CREATE":
+        return [_write_create(targets[0], content, meta)]
+    if action == "APPEND":
+        return [_write_append(targets[0], content)]
+    if action == "UPDATE":
+        return [_write_update(targets[0], content, meta)]
+    if action == "DELETE":
+        p = targets[0]
+        p.unlink()
+        return [None]
+    if action in ("MOVE", "RENAME"):
+        src = Path(decision["_src"])
+        dst = Path(decision["_dst"])
+        ensure_dir(dst.parent)
+        src.rename(dst)
+        # rewrite backlinks in the affected files (now under old basename → new)
+        rewrite_backlinks(backlink_files, old_name, new_name)
+        after = [sha256_file(dst) if dst.exists() else None]
+        after += [_hash_or_none(p) for p in backlink_files]
+        return after
+    if action == "MERGE":
+        absorbed = Path(decision["_absorbed"])
+        survivor = Path(decision["_survivor"])
+        merged = survivor.read_text(encoding="utf-8")
+        if merged and not merged.endswith("\n"):
+            merged += "\n"
+        merged += "\n" + absorbed.read_text(encoding="utf-8")
+        survivor.write_text(merged, encoding="utf-8")
+        rewrite_backlinks(backlink_files, old_name, new_name)
+        absorbed.unlink()
+        after = [None, sha256_file(survivor)]
+        after += [_hash_or_none(p) for p in backlink_files]
+        return after
+    raise ValueError(f"Unhandled action in _mutate: {action}")
+
+
+# --------------------------------------------------------------------------- #
+# Read-only operations (no hash pipeline)
+# --------------------------------------------------------------------------- #
+def cmd_read(path: str) -> str:
+    p = vault.resolve(path)
+    if not p.exists():
+        raise FileNotFoundError(f"Note not found: {p}")
+    return p.read_text(encoding="utf-8")
+
+
+def cmd_search(query: str, top: int = 10, content_only: bool = False) -> List[dict]:
+    root = vault.vault_root()
+    if not root.exists():
+        return []
+    q = query.lower()
+    results: List[dict] = []
+    for p in iter_vault_notes():
+        rel = vault.relative_to_vault(p)
+        score = 0
+        if not content_only and q in p.name.lower():
+            score += 5
+        try:
+            text = p.read_text(encoding="utf-8")
+        except Exception:
+            text = ""
+        # simple relevance: count case-insensitive occurrences
+        cnt = text.lower().count(q)
+        score += cnt
+        if score > 0:
+            results.append({"path": rel, "score": score, "snippet": _snippet(text, q)})
+    results.sort(key=lambda r: r["score"], reverse=True)
+    return results[:top]
+
+
+def _snippet(text: str, q: str, width: int = 120) -> str:
+    i = text.lower().find(q)
+    if i < 0:
+        return text[:width].replace("\n", " ")
+    start = max(0, i - 20)
+    return text[start : start + width].replace("\n", " ")
+
+
+# --------------------------------------------------------------------------- #
+# CLI
+# --------------------------------------------------------------------------- #
+def _emit(obj: Any) -> None:
+    print(json.dumps(obj, indent=2, ensure_ascii=False))
+
+
+class ExecutorError(Exception):
+    """User-facing executor error (hash mismatch, traversal, bad decision, missing file)."""
+
+
+def _run(fn, *a, **kw):
+    """Run a pipeline fn, returning its result or printing a clean JSON error + exit code."""
+    try:
+        return fn(*a, **kw), 0
+    except HashMismatchError as e:
+        return {"error": "hash_mismatch", "message": str(e)}, 3
+    except vault.VaultError as e:
+        return {"error": "vault_error", "message": str(e)}, 4
+    except FileNotFoundError as e:
+        return {"error": "not_found", "message": str(e)}, 5
+    except (ValueError, KeyError) as e:
+        return {"error": "bad_decision", "message": str(e)}, 6
+
+
+def _build_decision_from_args(args) -> dict:
+    """Synthesize a decision dict from a CRUD subcommand for the apply pipeline.
+
+    Uses ``getattr`` with defaults because only the write subcommands (create/append/
+    update) define content/metadata arguments; move/rename/delete/merge do not.
+    """
+    content = getattr(args, "content", "") or ""
+    content_file = getattr(args, "content_file", None)
+    if content_file:
+        content = Path(content_file).read_text(encoding="utf-8")
+    d: dict = {"action": args.action.upper(), "content": content}
+    if getattr(args, "target", None):
+        d["target"] = args.target
+    for k in ("destination", "new_name", "absorbed", "survivor", "summary",
+              "change_summary"):
+        v = getattr(args, k, None)
+        if v:
+            d[k] = v
+    tags = getattr(args, "tags", None)
+    if tags:
+        d["tags"] = [t.strip() for t in tags.split(",") if t.strip()]
+    return d
+
+
+def main(argv: "list[str] | None" = None) -> int:
+    parser = argparse.ArgumentParser(prog="execute.py", description="Obsidian vault executor")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_read = sub.add_parser("read", help="Print a note")
+    p_read.add_argument("target")
+
+    p_search = sub.add_parser("search", help="Search notes (filename + content)")
+    p_search.add_argument("query")
+    p_search.add_argument("--top", type=int, default=10)
+    p_search.add_argument("--content-only", action="store_true")
+
+    def _add_write(name: str, help_: str, action: str):
+        sp = sub.add_parser(name, help=help_)
+        sp.add_argument("target")
+        sp.add_argument("--content", default="")
+        sp.add_argument("--content-file", default=None)
+        sp.add_argument("--summary", default="")
+        sp.add_argument("--change-summary", default="")
+        sp.add_argument("--tags", default="")
+        sp.set_defaults(action=action, _build=True)
+        return sp
+
+    _add_write("create", "Create a new note (frontmatter injected)", "CREATE")
+    _add_write("append", "Append content to a note", "APPEND")
+    _add_write("update", "Replace a note's body (frontmatter refreshed)", "UPDATE")
+
+    p_del = sub.add_parser("delete", help="Delete a note (high-risk)")
+    p_del.add_argument("target")
+    p_del.set_defaults(action="DELETE", _build=True, content="")
+
+    p_move = sub.add_parser("move", help="Move a note (high-risk, rewrites backlinks)")
+    p_move.add_argument("target")
+    p_move.add_argument("destination")
+    p_move.set_defaults(action="MOVE", _build=True, content="")
+
+    p_rename = sub.add_parser("rename", help="Rename a note (high-risk, rewrites backlinks)")
+    p_rename.add_argument("target")
+    p_rename.add_argument("new_name")
+    p_rename.set_defaults(action="RENAME", _build=True, content="")
+
+    p_merge = sub.add_parser("merge", help="Merge absorbed into survivor (high-risk)")
+    p_merge.add_argument("absorbed")
+    p_merge.add_argument("survivor")
+    p_merge.set_defaults(action="MERGE", _build=True, content="")
+
+    p_apply = sub.add_parser("apply", help="Apply an approved decision JSON")
+    p_apply.add_argument("--decision-file", default=None)
+    p_apply.add_argument("--decision", default=None, help="inline JSON")
+    p_apply.set_defaults(action="APPLY")
+
+    p_prep = sub.add_parser("prepare", help="Hash Check 1: stamp before_hash into a decision")
+    p_prep.add_argument("--decision-file", default=None)
+    p_prep.add_argument("--decision", default=None, help="inline JSON")
+    p_prep.set_defaults(action="PREPARE")
+
+    args = parser.parse_args(argv)
+
+    if args.cmd == "read":
+        result, code = _run(cmd_read, args.target)
+        if code == 0:
+            sys.stdout.write(result)
+        else:
+            _emit(result)
+        return code
+    if args.cmd == "search":
+        result, code = _run(cmd_search, args.query, args.top, args.content_only)
+        _emit(result)
+        return code
+
+    def _load_decision():
+        if getattr(args, "decision_file", None):
+            return json.loads(Path(args.decision_file).read_text(encoding="utf-8"))
+        if getattr(args, "decision", None):
+            return json.loads(args.decision)
+        return json.loads(sys.stdin.read())
+
+    if args.cmd == "prepare":
+        result, code = _run(prepare_decision, _load_decision())
+        _emit(result)
+        return code
+
+    if args.cmd == "apply":
+        result, code = _run(apply_decision, _load_decision())
+        _emit(result)
+        return code
+
+    # CRUD write subcommands → synthesize decision and run pipeline
+    decision = _build_decision_from_args(args)
+    result, code = _run(apply_decision, decision)
+    _emit(result)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

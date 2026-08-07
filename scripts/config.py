@@ -45,14 +45,18 @@ def cmd_show(_args) -> int:
     print("config.json:", config_store.CONFIG_PATH)
     print()
     # vault
-    vp = config_store.get_vault_path()
+    if config_store.is_vault_configured():
+        vp = config_store.get_vault_path()
+    else:
+        vp = "(unset)"
     print(f"  vault_path      = {vp}    [source: {config_store.field_source('vault_path')}]")
     # ai
     print(f"  ai.base_url     = {ai['base_url'] or '(unset)'}    [source: {config_store.field_source('ai.base_url')}]")
     print(f"  ai.model        = {ai['model'] or '(unset)'}    [source: {config_store.field_source('ai.model')}]")
     print(f"  ai.api_key      = {config_store.mask(ai['api_key'])}    [source: {config_store.field_source('ai.api_key')}]")
     print()
-    print("AI configured:", "YES" if config_store.is_ai_configured() else "NO (smart two-stage flow unavailable — run `config.py set ai.*`)")
+    print("Vault configured:", "YES" if config_store.is_vault_configured() else "NO — STOP and ask the user for the vault path before any note operation")
+    print("AI configured:   ", "YES" if config_store.is_ai_configured() else "NO (smart two-stage flow unavailable — run `config.py set ai.*`)")
     print()
     print("Raw config.json on disk:")
     print(json.dumps(cfg, ensure_ascii=False, indent=2) if cfg else "{}")

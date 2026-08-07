@@ -40,7 +40,10 @@ ENV_AI_BASE_URL = "OBSIDIAN_AI_SKILL_AI_BASE_URL"
 ENV_AI_MODEL = "OBSIDIAN_AI_SKILL_AI_MODEL"
 ENV_AI_API_KEY = "OBSIDIAN_AI_SKILL_AI_API_KEY"
 
-# Only the vault has a default; AI has none (unset → degradation mode).
+# The vault has an internal fallback used ONLY by vault.py as a last-resort path
+# to resolve when callers ignored the unset check. It is NEVER reported as a
+# configured value: `field_source('vault_path')` returns "(unset)" until the
+# user actually sets one. AI has no fallback at all (unset → degradation mode).
 DEFAULT_VAULT = "~/Documents/Obsidian Vault"
 
 
@@ -73,11 +76,26 @@ def get_vault_path() -> str:
     Priority: ``OBSIDIAN_AI_SKILL_VAULT_PATH`` env > ``config.json vault_path`` >
     ``DEFAULT_VAULT``. Expands ``~`` and env vars. Caller (vault.py) resolves
     to an absolute :class:`~pathlib.Path`.
+
+    .. warning::
+       The ``DEFAULT_VAULT`` fallback here is a safety net for code paths that
+       ignore :func:`is_vault_configured` — it does **not** mean the vault is
+       configured. Always gate note operations on :func:`is_vault_configured`
+       and on ``field_source('vault_path') != "(unset)"``. Never treat a
+       ``source: default`` value as "already configured".
     """
     for src in (_env(ENV_VAULT), load_raw_config().get("vault_path")):
         if src:
             return src
     return DEFAULT_VAULT
+
+
+def is_vault_configured() -> bool:
+    """True iff the user has actually set a vault path (env or config.json).
+
+    The :data:`DEFAULT_VAULT` fallback does NOT count as configured.
+    """
+    return bool(_env(ENV_VAULT) or load_raw_config().get("vault_path"))
 
 
 def get_ai_config() -> Dict[str, str]:
@@ -177,7 +195,9 @@ def field_source(field: str) -> str:
     if field == "vault_path":
         if load_raw_config().get("vault_path"):
             return "config"
-        return "default"
+        # NOT "default" — an unset vault must read as unset so the pre-flight
+        # rule trips. The DEFAULT_VAULT fallback is only a runtime safety net.
+        return "(unset)"
     raw = load_raw_config().get("ai") or {}
     if isinstance(raw, dict) and raw.get(field.split(".", 1)[1]):
         return "config"

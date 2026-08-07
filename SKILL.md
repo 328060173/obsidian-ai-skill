@@ -46,20 +46,35 @@ has configured anything. Do not reuse values from memory or a previous session. 
 skip this check "because you think you know". Run it, read it.
 
 ```
-python3 scripts/config.py show        # prints each field + (unset) if missing
+python3 scripts/config.py show        # prints each field + (unset) if missing;
+                                      # also prints "Vault configured:" / "AI configured:" YES/NO
 ```
 
-Then branch on what is missing:
+Then branch on what is missing — but **always lead with the purpose**, not a bare
+demand. A human doesn't say "input vault_path"; they say "to write your note I need to
+know where your vault is — tell me the path." Match that.
 
-1. **If `vault_path` is unset** → STOP. Ask the user for the vault path (absolute path,
-   or "新建" to create an empty vault dir). When they answer, run
-   `config.py set vault_path "<path>"` immediately and confirm the write with another
-   `config.py show`. Do **not** proceed to any note operation until vault is set.
+1. **If `vault_path` is unset (shows `(unset)`, or `Vault configured: NO`)** → STOP. Do
+   not run `ls`, do not invent a directory, do not use the `DEFAULT_VAULT` value. Ask the
+   user like a person would, stating *why* you need it:
 
-2. **If any AI field (`base_url` / `model` / `api_key`) is unset** → ask which provider
-   the user wants (do NOT give a fixed menu — DeepSeek/Qwen/Gemini/Ollama/any
-   OpenAI-compatible; they pick). Then ask for the missing fields **one at a time**,
-   writing each to config.json as soon as it's answered:
+   > 为了把笔记写到你的 Obsidian 里，我需要知道你的 vault 在哪。请告诉我 vault 的地址
+   > （绝对路径；如果还没有，可以说"新建"，我帮你建一个空目录再设上）。
+
+   When they answer, run `config.py set vault_path "<path>"` immediately and confirm the
+   write with another `config.py show`. Do **not** proceed to any note operation until
+   `Vault configured: YES`.
+
+2. **If any AI field (`base_url` / `model` / `api_key`) is unset (shows `(unset)`, or
+   `AI configured: NO`)** → ask, stating *why* and *the cost of skipping*:
+
+   > 你这次想让我整理 / 合并笔记，这需要调一个大模型。请告诉我用哪家
+   > （DeepSeek、通义千问、豆包、Gemini、本地 Ollama，任何 OpenAI 兼容的都行，你定）。
+   > 如果现在不想配，也可以说"不配"，我就降级成基础增删改查——能读写笔记，但不会自动
+   > 整理和合并。
+
+   Then ask for the missing fields **one at a time**, writing each to config.json as soon
+   as it's answered:
    ```
    python3 scripts/config.py set ai.base_url "https://.../chat/completions"
    python3 scripts/config.py set ai.model    "deepseek-chat"
@@ -74,11 +89,15 @@ Then branch on what is missing:
    this config before.
 
 **Forbidden patterns:**
-- Running a note operation while any required field is unset.
+- Running a note operation while any required field is unset — **including treating the
+  `~/Documents/Obsidian Vault` default as "configured"**. It is a runtime safety net
+  only; `config.py show` reports it as `(unset)`. Unset means stop and ask.
 - Asking for all four values in one message and then running four `set`s in one batch.
   One field at a time. One answer, one write, one confirm.
 - Guessing a value from memory / prior config / the example in this file. Always ask.
 - Trusting "the user probably already configured it" without running `config.py show`.
+- Issuing a bare "please provide X" with no reason. Always say *why* you need it and, for
+  AI, *what happens if they skip it* (degrades to basic CRUD — no auto organize/merge).
 
 **Env overrides** (optional, for CI / temporary use; never the primary path): prefix
 `OBSIDIAN_AI_SKILL_` — `OBSIDIAN_AI_SKILL_VAULT_PATH`, `OBSIDIAN_AI_SKILL_AI_BASE_URL`,
@@ -89,10 +108,14 @@ needs no `set` even if `config.json` has it null.
 ## Vault path
 
 Resolve the vault root from `config_store.get_vault_path()` — i.e. `config.json`'s
-`vault_path` (default `~/Documents/Obsidian Vault`), overridable via the
-`OBSIDIAN_AI_SKILL_VAULT_PATH` env var. Every script resolves and **traversal-guards**
-paths, so targets may be vault-relative or absolute but can never escape the vault. Pass
-concrete paths; do not pass unresolved `$VAR` strings to the scripts (they won't expand).
+`vault_path`, overridable via the `OBSIDIAN_AI_SKILL_VAULT_PATH` env var. If neither is
+set, `get_vault_path()` falls back to `DEFAULT_VAULT = ~/Documents/Obsidian Vault` as a
+**runtime safety net only** — it does NOT mean the vault is configured. Gate every note
+operation on `is_vault_configured()` (or `field_source('vault_path') != "(unset)"`);
+`config.py show` reports an unset vault as `(unset)` with `Vault configured: NO`. Every
+script resolves and **traversal-guards** paths, so targets may be vault-relative or
+absolute but can never escape the vault. Pass concrete paths; do not pass unresolved
+`$VAR` strings to the scripts (they won't expand).
 
 ## When to use which path
 

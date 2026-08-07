@@ -27,33 +27,64 @@ enforces hash checks, backups, and a transaction log.
 
 Lower layers never call higher layers. The AI layer has no `os`/`open`/`pathlib` imports.
 
-## Configuration (first-time setup — no shell files to edit)
+## Configuration (mandatory pre-flight — NEVER skip, NEVER batch)
 
 The skill stores its config in `config.json` at the skill root (gitignored). You do
-**not** edit `.zshrc` / `.bash_profile` — drive `scripts/config.py` instead, and the
-skill records everything itself. Two fields matter:
+**not** edit `.zshrc` / `.bash_profile` — drive `scripts/config.py` instead. Four fields
+matter:
 
 - `vault_path` — absolute path to the Obsidian vault root.
 - `ai.base_url` / `ai.model` / `ai.api_key` — any OpenAI-compatible chat-completions
-  endpoint (DeepSeek, Qwen DashScope, Doubao Ark, OpenAI, local Ollama, …). All three
-  must be set to enable the smart two-stage flow; any missing → degradation mode.
+  endpoint (DeepSeek, Qwen DashScope, Doubao Ark, OpenAI, Gemini, local Ollama, …).
+  All three must be set to enable the smart two-stage flow; any missing → degradation.
 
-To configure during a conversation, ask the user for the values, then run:
+### THE RULE (non-negotiable): check first, then ask ONE field at a time
+
+**Before doing any note operation** — read/search/create/update/merge/anything — you
+**MUST** first run `config.py show` and inspect the four fields. Do not assume the user
+has configured anything. Do not reuse values from memory or a previous session. Do not
+skip this check "because you think you know". Run it, read it.
+
 ```
-python3 scripts/config.py set vault_path  "/Users/.../MyVault"
-python3 scripts/config.py set ai.base_url "https://api.deepseek.com/v1/chat/completions"
-python3 scripts/config.py set ai.model    "deepseek-chat"
-python3 scripts/config.py set ai.api_key  "sk-..."
-python3 scripts/config.py test            # sends a minimal request to verify connectivity + auth + model
-python3 scripts/config.py show            # prints current config (api_key masked) + each field's source
+python3 scripts/config.py show        # prints each field + (unset) if missing
 ```
-`config.py test` is the fastest way to answer "is the model configured correctly?" — it
-reports OK with the model's response, or FAIL with a targeted troubleshooting hint
-(401/403 → bad key; 404 → wrong base_url or model name; timeout → unreachable).
+
+Then branch on what is missing:
+
+1. **If `vault_path` is unset** → STOP. Ask the user for the vault path (absolute path,
+   or "新建" to create an empty vault dir). When they answer, run
+   `config.py set vault_path "<path>"` immediately and confirm the write with another
+   `config.py show`. Do **not** proceed to any note operation until vault is set.
+
+2. **If any AI field (`base_url` / `model` / `api_key`) is unset** → ask which provider
+   the user wants (do NOT give a fixed menu — DeepSeek/Qwen/Gemini/Ollama/any
+   OpenAI-compatible; they pick). Then ask for the missing fields **one at a time**,
+   writing each to config.json as soon as it's answered:
+   ```
+   python3 scripts/config.py set ai.base_url "https://.../chat/completions"
+   python3 scripts/config.py set ai.model    "deepseek-chat"
+   python3 scripts/config.py set ai.api_key  "sk-..."
+   ```
+   Never batch all three into one shot before asking — one question, one answer, one
+   `set`. After the last field, run `config.py test` to verify connectivity + auth +
+   model; if it FAILs, surface the hint and re-ask the offending field.
+
+3. **If all four are already set** → you may proceed to note operations. Still run
+   `config.py test` once if AI is going to be used this session and you haven't verified
+   this config before.
+
+**Forbidden patterns:**
+- Running a note operation while any required field is unset.
+- Asking for all four values in one message and then running four `set`s in one batch.
+  One field at a time. One answer, one write, one confirm.
+- Guessing a value from memory / prior config / the example in this file. Always ask.
+- Trusting "the user probably already configured it" without running `config.py show`.
 
 **Env overrides** (optional, for CI / temporary use; never the primary path): prefix
 `OBSIDIAN_AI_SKILL_` — `OBSIDIAN_AI_SKILL_VAULT_PATH`, `OBSIDIAN_AI_SKILL_AI_BASE_URL`,
-`OBSIDIAN_AI_SKILL_AI_MODEL`, `OBSIDIAN_AI_SKILL_AI_API_KEY`. These win over `config.json`.
+`OBSIDIAN_AI_SKILL_AI_MODEL`, `OBSIDIAN_AI_SKILL_AI_API_KEY`. These win over `config.json`,
+so also check `field_source` in `config.py show` output — a field showing `[source: env]`
+needs no `set` even if `config.json` has it null.
 
 ## Vault path
 

@@ -32,7 +32,7 @@ import backup
 import frontmatter as fm
 import history
 import vault
-from util import ensure_dir, gen_operation_id, sha256_file
+from util import decode_escapes, ensure_dir, gen_operation_id, sha256_file
 
 # --------------------------------------------------------------------------- #
 # Backlink helpers (Obsidian [[wikilinks]])
@@ -186,6 +186,11 @@ def _resolve_targets(decision: dict) -> "tuple[list[Path], list[Path], str | Non
                 raise ValueError("MOVE requires 'target' and 'destination'.")
             src = vault.resolve(primary)
             dst = vault.resolve(decision["destination"])
+            # If destination is an existing directory, move INTO it (keep the
+            # note's current filename) instead of treating the dir as the target
+            # file path — which would either fail or clobber.
+            if dst.is_dir():
+                dst = dst / src.name
         old_name = note_basename(src)
         new_name = note_basename(dst)
         targets = [src]
@@ -344,7 +349,11 @@ def _mutate(
         merged = survivor.read_text(encoding="utf-8")
         if merged and not merged.endswith("\n"):
             merged += "\n"
-        merged += "\n" + absorbed.read_text(encoding="utf-8")
+        # Strip the absorbed note's frontmatter before appending — otherwise a
+        # second '---' block lands inside the survivor body and Obsidian renders
+        # the merged note as malformed (frontmatter shown as plain text).
+        absorbed_body = fm.split_frontmatter(absorbed.read_text(encoding="utf-8"))[1]
+        merged += "\n" + absorbed_body.lstrip("\n")
         survivor.write_text(merged, encoding="utf-8")
         rewrite_backlinks(backlink_files, old_name, new_name)
         absorbed.unlink()
@@ -408,7 +417,12 @@ class ExecutorError(Exception):
 
 
 def _run(fn, *a, **kw):
-    """Run a pipeline fn, returning its result or printing a clean JSON error + exit code."""
+    """Run a pipeline fn, returning its result or printing a clean JSON error + exit code.
+
+    Pass a thunk (``lambda: ...``) when the call needs to load/parse inputs first,
+    so JSON parse errors and missing decision files are caught here too instead of
+    escaping as a raw traceback.
+    """
     try:
         return fn(*a, **kw), 0
     except HashMismatchError as e:
@@ -417,8 +431,10 @@ def _run(fn, *a, **kw):
         return {"error": "vault_error", "message": str(e)}, 4
     except FileNotFoundError as e:
         return {"error": "not_found", "message": str(e)}, 5
-    except (ValueError, KeyError) as e:
+    except (ValueError, KeyError) as e:  # json.JSONDecodeError is a ValueError
         return {"error": "bad_decision", "message": str(e)}, 6
+    except Exception as e:  # noqa: BLE001 — last-resort so the CLI never dumps a traceback
+        return {"error": "internal_error", "message": f"{type(e).__name__}: {e}"}, 1
 
 
 def _build_decision_from_args(args) -> dict:
@@ -430,7 +446,12 @@ def _build_decision_from_args(args) -> dict:
     content = getattr(args, "content", "") or ""
     content_file = getattr(args, "content_file", None)
     if content_file:
+        # byte-exact path: file content is written verbatim, NO escape decoding
         content = Path(content_file).read_text(encoding="utf-8")
+    else:
+        # inline --content: shell single/double quotes leave \n literal, so decode
+        # the common C-style escapes here to keep multiline markdown correct.
+        content = decode_escapes(content)
     d: dict = {"action": args.action.upper(), "content": content}
     if getattr(args, "target", None):
         d["target"] = args.target
@@ -506,7 +527,7 @@ def main(argv: "list[str] | None" = None) -> int:
     if args.cmd == "read":
         result, code = _run(cmd_read, args.target)
         if code == 0:
-            sys.stdout.write(result)
+            sys.stdout.write(result + ("" if result.endswith("\n") else "\n"))
         else:
             _emit(result)
         return code
@@ -523,18 +544,19 @@ def main(argv: "list[str] | None" = None) -> int:
         return json.loads(sys.stdin.read())
 
     if args.cmd == "prepare":
-        result, code = _run(prepare_decision, _load_decision())
+        result, code = _run(lambda: prepare_decision(_load_decision()))
         _emit(result)
         return code
 
     if args.cmd == "apply":
-        result, code = _run(apply_decision, _load_decision())
+        result, code = _run(lambda: apply_decision(_load_decision()))
         _emit(result)
         return code
 
-    # CRUD write subcommands → synthesize decision and run pipeline
-    decision = _build_decision_from_args(args)
-    result, code = _run(apply_decision, decision)
+    # CRUD write subcommands → synthesize decision and run pipeline. Wrapped in a
+    # thunk so a missing --content-file surfaces as a clean JSON error, not a
+    # traceback.
+    result, code = _run(lambda: apply_decision(_build_decision_from_args(args)))
     _emit(result)
     return code
 

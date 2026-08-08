@@ -137,6 +137,29 @@ python3 scripts/execute.py rename "notes/Foo.md" "FooRenamed"
 python3 scripts/execute.py merge  "notes/Old.md" "notes/New.md"
 ```
 
+**Passing multiline content — read this to avoid `\n` showing up literally in notes.**
+
+Shell single quotes (`'...'`) and double quotes (`"..."`) do **not** interpret `\n` —
+if you pass `--content "line1\nline2"` that way, the two characters `\` and `n` are
+written verbatim and Obsidian renders the whole note on one line. Two safe ways:
+
+1. **`--content-file` (preferred for anything multiline / code / tables).** Write the
+   exact bytes to a temp file with your Write tool — no shell quoting involved — then
+   point the script at it. Content from a file is byte-exact and never escape-decoded,
+   so literal backslashes in code blocks survive untouched:
+   ```
+   # (use your Write tool to create /tmp/note.md with the exact body, then:)
+   python3 scripts/execute.py create "notes/Foo.md" --content-file /tmp/note.md --summary "..."
+   python3 scripts/plan.py --content-file /tmp/note.md --candidates '<json>'
+   ```
+2. **`--content` with the inline form.** For convenience, `--content` (and `plan.py
+   --content`) decode the common C-style escapes `\n` `\t` `\r` `\\` into real
+   characters, so `--content "line1\nline2"` produces a real newline. This is fine for
+   prose/tables. Do **not** use `--content` for notes that legitimately contain a
+   literal `\n` (e.g. a code block documenting `r"\n"`) — use `--content-file` instead.
+
+When in doubt, use `--content-file`.
+
 ### B. Smart two-stage flow (AI proposes, you confirm)
 
 When the user gives natural language like *"add this meeting note and merge it with

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import secrets
 import time
 from pathlib import Path
@@ -42,3 +43,34 @@ def ensure_dir(path: Union[str, Path]) -> Path:
     p = Path(path)
     p.mkdir(parents=True, exist_ok=True)
     return p
+
+
+# --------------------------------------------------------------------------- #
+# Shell-escape decoding for ``--content`` CLI args
+# --------------------------------------------------------------------------- #
+# When a caller passes ``--content "line1\nline2"`` through a shell, single and
+# double quotes do NOT interpret backslash escapes — the two characters '\' and
+# 'n' arrive literally and end up written verbatim into the note, so Obsidian
+# renders the whole thing on one line with a visible "\n". ``decode_escapes``
+# translates the common C-style escapes back to real characters so the
+# convenience ``--content`` arg is safe to use for multiline markdown.
+#
+# IMPORTANT: only the ``--content`` (inline string) path decodes. The
+# ``--content-file`` / stdin / decision-JSON paths stay byte-exact, so notes
+# that legitimately contain a literal backslash-n (e.g. a code block showing
+# ``r"\n"``) are never corrupted — pass those via ``--content-file``.
+#
+# ASCII-only regex: non-ASCII (Chinese, emoji, ...) is never touched, so this
+# is safe to run on UTF-8 text. A real newline already in the string contains
+# no backslash and passes through untouched (so callers that DID quote
+# correctly with $'...' are not double-processed).
+_ESCAPE_MAP = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\"}
+_ESCAPE_RE = re.compile(r"\\([ntr\\])")
+
+
+def decode_escapes(s: str) -> str:
+    """Translate literal ``\\n``/``\\t``/``\\r``/``\\\\`` in ``s`` to real chars.
+
+    Leaves everything else (including real newlines and non-ASCII) untouched.
+    """
+    return _ESCAPE_RE.sub(lambda m: _ESCAPE_MAP[m.group(1)], s)

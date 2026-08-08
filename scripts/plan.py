@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from ai import router  # noqa: E402
 from ai.base import AIUnavailable  # noqa: E402
+from util import decode_escapes  # noqa: E402
 
 
 def main(argv: "list[str] | None" = None) -> int:
@@ -35,11 +36,14 @@ def main(argv: "list[str] | None" = None) -> int:
     args = parser.parse_args(argv)
 
     if args.content_file:
+        # byte-exact path: file content is written verbatim, NO escape decoding
         content = Path(args.content_file).read_text(encoding="utf-8")
     elif args.content is not None:
-        content = args.content
+        # inline --content: shell single/double quotes leave \n literal, so decode
+        # the common C-style escapes here so multiline markdown survives intact.
+        content = decode_escapes(args.content)
     else:
-        content = sys.stdin.read()  # fallback: content on stdin
+        content = sys.stdin.read()  # fallback: byte-exact, NO decoding
 
     if args.candidates_file:
         candidates = json.loads(Path(args.candidates_file).read_text(encoding="utf-8"))

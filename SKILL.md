@@ -17,6 +17,39 @@ dangerous operations regardless of what you or the AI claim.
 You (the Agent) talk to the user and orchestrate. You do **not** write note files
 directly with file tools — every mutation goes through `scripts/execute.py`.
 
+## ⛔ BEFORE YOU DO ANYTHING — read this first
+
+1. **Reply in the user's language.** If they write Chinese, you write Chinese.
+   If they write English, you write English. Match their language for every
+   message — thinking, status, questions, errors. Do NOT default to English.
+
+2. **The first action of every session is `config.py show` — and ONLY that.**
+   Do not scan the filesystem. Do not `ls` or `find` for the vault or for
+   `scripts/`. Do not search for "where is Obsidian installed". Do not guess a
+   vault path. Do not use your file/glob tools to locate anything. Just run:
+   ```
+   python3 scripts/config.py show
+   ```
+   Read its output. It tells you exactly what is configured and what is missing
+   (`(unset)` / `Vault configured: NO`). That single command replaces all
+   scanning. If `scripts/config.py` is not found where you expect, ask the user
+   where the skill is installed — do not hunt for it yourself.
+
+3. **If `vault_path` is unset → STOP and ask the user.** State *why* you need
+   it and ask for the absolute path. Do not invent a directory, do not use the
+   `~/Documents/Obsidian Vault` default, do not proceed to any note operation
+   until `Vault configured: YES`. One question, one answer, one
+   `config.py set vault_path "<path>"`, one confirm `show`.
+
+4. **If any `ai.*` field is unset → ask the user one field at a time** (which
+   provider: DeepSeek / Qwen DashScope / Doubao / Gemini / local Ollama).
+   If the user declines AI, smart two-stage merge is unavailable but basic
+   CRUD still works — tell them that, then proceed.
+
+These four rules are non-negotiable. They exist because the previous behavior
+(silently scanning the user's filesystem, guessing paths, replying in the wrong
+language) felt invasive and broke trust. **Ask, don't scan.**
+
 ## The four layers
 
 | Layer | Module | Responsibility |
@@ -30,34 +63,26 @@ Lower layers never call higher layers. The confirmation gate, path-traversal
 guard, AI-attestation stripping, and overwrite refusal are all **code-layer
 hard safety** in Layer 4 — they fire even if this file is ignored.
 
-## Configuration (mandatory pre-flight)
+## Configuration details
 
-**Before any note operation**, run `config.py show` and inspect the four fields:
-`vault_path`, `ai.base_url`, `ai.model`, `ai.api_key`. Do not assume, do not
-reuse memory, do not skip. Run it, read it.
+The four config fields: `vault_path`, `ai.base_url`, `ai.model`, `ai.api_key`.
+`config.py show` prints each with `(unset)` if missing, plus
+`Vault configured:` / `AI configured:` YES/NO.
 
+Setting AI fields (ask one at a time, write each immediately, then `test`):
 ```
-python3 scripts/config.py show        # prints each field + (unset) if missing;
-                                      # also prints "Vault configured:" / "AI configured:" YES/NO
+python3 scripts/config.py set ai.base_url "https://.../chat/completions"
+python3 scripts/config.py set ai.model    "deepseek-chat"
+python3 scripts/config.py set ai.api_key  "sk-..."
+python3 scripts/config.py test            # verify connectivity + auth + model
 ```
-
-- **`vault_path` unset → STOP.** Do not invent a directory, do not use the
-  default. Ask the user (state *why*), then `config.py set vault_path "<path>"`
-  and confirm with another `show`. Do not proceed until `Vault configured: YES`.
-- **Any `ai.*` field unset → ask one field at a time**, writing each immediately:
-  ```
-  python3 scripts/config.py set ai.base_url "https://.../chat/completions"
-  python3 scripts/config.py set ai.model    "deepseek-chat"
-  python3 scripts/config.py set ai.api_key  "sk-..."
-  python3 scripts/config.py test            # verify connectivity + auth + model
-  ```
-  One question, one answer, one `set`. If the user declines AI, smart merge is
-  unavailable but basic CRUD (path A) still works. Lead with the purpose and the
-  cost of skipping, never a bare "input X".
 
 Any OpenAI-compatible endpoint works (DeepSeek, Qwen DashScope, Doubao Ark,
 OpenAI, local Ollama, …). Env overrides `OBSIDIAN_AI_SKILL_*` exist for CI use
 and win over `config.json` — check `field_source` in `show` output.
+
+Lead with the purpose and the cost of skipping, never a bare "input X". If the
+user declines AI, smart two-stage merge is unavailable but basic CRUD still works.
 
 ## When to use which path
 

@@ -150,6 +150,12 @@ multi-round audit hardening — is original to this project.
 License: Apache-2.0 (this project) · MIT (upstream hermes-agent skill, retained
 as required). See [LICENSE](LICENSE) for the full notices.
 
+## Buy the author a coffee ☕
+
+If this skill saved you time, a coffee is very welcome — WeChat pay:
+
+![WeChat pay](https://costx.ouu365.com/web-official/wei_chat_pay.jpg)
+
 ## Another project by the author
 
 If browser-tab hoarding is your problem too, try **Tab Master (浏览器标签大师)** —

@@ -103,6 +103,58 @@ class HashMismatchError(Exception):
     """Raised at Hash Check 2 when a file changed during the confirmation window."""
 
 
+class ConfirmationRequiredError(Exception):
+    """Raised by the code-layer confirmation gate (P0-1).
+
+    A high-risk action (DELETE/MOVE/RENAME/MERGE) was submitted without the
+    explicit ``confirmed`` attestation that Layer 1 sets AFTER obtaining real
+    user consent. The AI's ``requires_confirmation`` field is never trusted.
+    """
+
+
+class OverwriteError(Exception):
+    """Raised when MOVE/RENAME targets an existing file without explicit
+    overwrite consent (P1-2). Refuses to clobber the destination."""
+
+
+# High-risk actions that ALWAYS require code-layer confirmation, regardless of
+# what the AI or CLI claims. Mirrors policy.RULES high_risk=True entries.
+HIGH_RISK_ACTIONS = {"DELETE", "MOVE", "RENAME", "MERGE"}
+
+
+def _enforce_confirmation_gate(action: str, decision: dict) -> None:
+    """P0-1: the ONLY authority that can release a high-risk action.
+
+    ``confirmed`` is a deliberate attestation set by Layer 1 (the Agent) after
+    obtaining explicit verbal user consent — it is NOT the AI's
+    ``requires_confirmation`` (which is ignored). Without it, every high-risk
+    action is refused before any path resolution, hash check, or backup runs.
+    """
+    if action not in HIGH_RISK_ACTIONS:
+        return
+    if not decision.get("confirmed"):
+        raise ConfirmationRequiredError(
+            f"Action {action} is high-risk and requires explicit user confirmation. "
+            f"Refusing to execute. The AI's 'requires_confirmation' field is ignored. "
+            f"Layer 1 must set 'confirmed: true' in the decision JSON (apply path) or "
+            f"pass --confirmed (CRUD subcommand) AFTER obtaining real user consent."
+        )
+
+
+def _enforce_overwrite_gate(action: str, decision: dict, dst_existed: bool) -> None:
+    """P1-2: refuse MOVE/RENAME onto an existing destination unless the user
+    explicitly consented to overwrite. Prevents silent data loss."""
+    if action not in ("MOVE", "RENAME") or not dst_existed:
+        return
+    if not decision.get("overwrite_confirmed"):
+        raise OverwriteError(
+            f"{action} target already exists; refusing to overwrite (would lose the "
+            f"destination's current content). Re-run with 'overwrite_confirmed: true' "
+            f"in the decision JSON (apply) or --overwrite-confirmed (CRUD) AFTER "
+            f"obtaining explicit user consent to overwrite."
+        )
+
+
 def _hash_or_none(p: Path) -> "str | None":
     return sha256_file(p) if p.exists() else None
 
@@ -164,15 +216,22 @@ def _write_append(target: Path, content: str) -> str:
 ACTIONS = {"CREATE", "APPEND", "UPDATE", "MERGE", "NO_CHANGE", "MOVE", "DELETE", "RENAME"}
 
 
-def _resolve_targets(decision: dict) -> "tuple[list[Path], list[Path], str | None, str | None]":
+def _resolve_targets(decision: dict) -> "tuple[list[Path], list[Path], str | None, str | None, bool]":
     """Resolve the full target set (primary + backlink files) and stamp absolute paths
     back into the decision for later mutation. Returns (targets, backlink_files,
-    old_name, new_name)."""
+    old_name, new_name, dst_existed).
+
+    For MOVE/RENAME, ``targets`` includes the destination too when it already
+    exists, so the destination is hash-checked (catches mid-window edits) and
+    backed up (so rollback can restore its original content — P1-1/P1-2).
+    ``dst_existed`` tells the caller whether this was an overwrite case.
+    """
     action = (decision.get("action") or "").upper()
     primary = decision.get("target") or decision.get("path")
     targets: List[Path] = []
     backlink_files: List[Path] = []
     old_name = new_name = None
+    dst_existed = False
 
     if action in ("MOVE", "RENAME"):
         if action == "RENAME":
@@ -193,12 +252,17 @@ def _resolve_targets(decision: dict) -> "tuple[list[Path], list[Path], str | Non
                 dst = dst / src.name
         old_name = note_basename(src)
         new_name = note_basename(dst)
+        dst_existed = dst.exists() and not dst.is_dir()
         targets = [src]
+        if dst_existed:
+            # back up + hash-check the destination so rollback can restore it
+            targets.append(dst)
         if old_name != new_name:
             backlink_files = find_backlink_files(old_name)
             targets.extend(backlink_files)
         decision["_src"] = str(src)
         decision["_dst"] = str(dst)
+        decision["_dst_existed"] = dst_existed
     elif action == "MERGE":
         absorbed = decision.get("absorbed")
         survivor = decision.get("survivor")
@@ -222,7 +286,7 @@ def _resolve_targets(decision: dict) -> "tuple[list[Path], list[Path], str | Non
         if not primary:
             raise ValueError(f"{action} requires 'target'.")
         targets = [vault.resolve(primary)]
-    return targets, backlink_files, old_name, new_name
+    return targets, backlink_files, old_name, new_name, dst_existed
 
 
 def prepare_decision(decision: dict) -> dict:
@@ -238,7 +302,7 @@ def prepare_decision(decision: dict) -> dict:
     if action == "NO_CHANGE":
         decision["_before_hash"] = []
         return decision
-    targets, _, _, _ = _resolve_targets(decision)
+    targets, _, _, _, _ = _resolve_targets(decision)
     decision["_before_hash"] = _snapshot_hashes(targets)
     return decision
 
@@ -250,6 +314,11 @@ def apply_decision(decision: dict) -> dict:
     as Hash Check 1 and re-verified now (Hash Check 2) — this is the path that catches
     user edits made during the confirmation window. If absent (CRUD subcommands with no
     window), Check 1 is computed inline and Check 2 runs immediately after.
+
+    P0-1: high-risk actions (DELETE/MOVE/RENAME/MERGE) are refused unless the decision
+    carries ``confirmed: true`` (a Layer-1 attestation, NOT the AI's
+    ``requires_confirmation``). P1-2: MOVE/RENAME onto an existing destination is
+    refused unless ``overwrite_confirmed: true``.
     """
     action = (decision.get("action") or "").upper()
     if action not in ACTIONS:
@@ -257,7 +326,13 @@ def apply_decision(decision: dict) -> dict:
     if action == "NO_CHANGE":
         return {"operation_id": None, "action": action, "status": "no_change", "target_files": []}
 
-    targets, backlink_files, old_name, new_name = _resolve_targets(decision)
+    # ---- P0-1: code-layer confirmation gate (before any path resolution) ----
+    _enforce_confirmation_gate(action, decision)
+
+    targets, backlink_files, old_name, new_name, dst_existed = _resolve_targets(decision)
+
+    # ---- P1-2: refuse MOVE/RENAME overwrite without explicit consent ----
+    _enforce_overwrite_gate(action, decision, dst_existed)
 
     # ---- Hash Check 1 ----
     if "_before_hash" in decision:
@@ -279,7 +354,7 @@ def apply_decision(decision: dict) -> dict:
 
     # ---- Apply mutation ----
     try:
-        after_hashes = _mutate(action, decision, targets, backlink_files, old_name, new_name)
+        _mutate(action, decision, targets, backlink_files, old_name, new_name)
         status = "completed"
     except Exception as e:
         history.record(
@@ -292,23 +367,79 @@ def apply_decision(decision: dict) -> dict:
         )
         raise
 
-    # ---- History ----
+    # ---- History (post-op state) ----
+    # For MOVE/RENAME the post-op primary location is the destination, so the
+    # history's target_files/after_hash must reference dst (not the now-gone src)
+    # for rollback's drift check to pass and for rollback to find the file. P1-1.
+    hist = _history_record(action, decision, targets, backlink_files,
+                           before_hashes, dst_existed, old_name, new_name)
     history.record(
         op_id=op_id,
         action=action,
-        target_files=targets,
-        before_hash=before_hashes,
-        after_hash=after_hashes,
+        target_files=hist["target_files"],
+        before_hash=hist["before_hash"],
+        after_hash=hist["after_hash"],
         status=status,
-        extra={"backlink_files": [str(p) for p in backlink_files]},
+        extra=hist["extra"],
     )
     return {
         "operation_id": op_id,
         "action": action,
         "status": status,
+        "target_files": hist["target_files"],
+        "before_hash": hist["before_hash"],
+        "after_hash": hist["after_hash"],
+    }
+
+
+def _history_record(
+    action: str,
+    decision: dict,
+    targets: List[Path],
+    backlink_files: List[Path],
+    before_hashes: List["str | None"],
+    dst_existed: bool,
+    old_name: "str | None",
+    new_name: "str | None",
+) -> dict:
+    """Build the post-op history record. For MOVE/RENAME, ``target_files`` is the
+    destination + backlinks (where the data lives after the move), and ``extra``
+    carries src/dst/dst_existed so rollback can reverse the move precisely."""
+    if action in ("MOVE", "RENAME"):
+        src = Path(decision["_src"])
+        dst = Path(decision["_dst"])
+        # before_hashes aligns with targets = [src] + ([dst] if dst_existed) + backlinks
+        if dst_existed:
+            dst_before = before_hashes[1]
+            bl_before = before_hashes[2:]
+        else:
+            dst_before = None
+            bl_before = before_hashes[1:]
+        hist_targets = [dst] + list(backlink_files)
+        hist_before = [dst_before] + list(bl_before)
+        hist_after = [sha256_file(dst) if dst.exists() else None] + [_hash_or_none(p) for p in backlink_files]
+        extra = {
+            "src": str(src),
+            "dst": str(dst),
+            "dst_existed": dst_existed,
+            "backlink_files": [str(p) for p in backlink_files],
+            "old_name": old_name,
+            "new_name": new_name,
+        }
+        return {
+            "target_files": [str(p) for p in hist_targets],
+            "before_hash": hist_before,
+            "after_hash": hist_after,
+            "extra": extra,
+        }
+    # default: targets == history targets (CREATE/APPEND/UPDATE/DELETE/MERGE)
+    hist_after = [_hash_or_none(p) for p in targets]
+    extra = {"backlink_files": [str(p) for p in backlink_files]}
+    return {
         "target_files": [str(p) for p in targets],
-        "before_hash": before_hashes,
-        "after_hash": after_hashes,
+        "before_hash": list(before_hashes),
+        "after_hash": hist_after,
+        "extra": extra,
     }
 
 
@@ -425,6 +556,10 @@ def _run(fn, *a, **kw):
     """
     try:
         return fn(*a, **kw), 0
+    except ConfirmationRequiredError as e:
+        return {"error": "confirmation_required", "message": str(e)}, 8
+    except OverwriteError as e:
+        return {"error": "overwrite_refused", "message": str(e)}, 9
     except HashMismatchError as e:
         return {"error": "hash_mismatch", "message": str(e)}, 3
     except vault.VaultError as e:
@@ -460,6 +595,11 @@ def _build_decision_from_args(args) -> dict:
         v = getattr(args, k, None)
         if v:
             d[k] = v
+    # P0-1 / P1-2: forward explicit Layer-1 confirmation attestations.
+    if getattr(args, "confirmed", False):
+        d["confirmed"] = True
+    if getattr(args, "overwrite_confirmed", False):
+        d["overwrite_confirmed"] = True
     tags = getattr(args, "tags", None)
     if tags:
         d["tags"] = [t.strip() for t in tags.split(",") if t.strip()]
@@ -495,21 +635,33 @@ def main(argv: "list[str] | None" = None) -> int:
 
     p_del = sub.add_parser("delete", help="Delete a note (high-risk)")
     p_del.add_argument("target")
+    p_del.add_argument("--confirmed", action="store_true",
+                       help="P0-1: required — attests the user explicitly consented to delete")
     p_del.set_defaults(action="DELETE", _build=True, content="")
 
     p_move = sub.add_parser("move", help="Move a note (high-risk, rewrites backlinks)")
     p_move.add_argument("target")
     p_move.add_argument("destination")
+    p_move.add_argument("--confirmed", action="store_true",
+                        help="P0-1: required — attests the user explicitly consented to move")
+    p_move.add_argument("--overwrite-confirmed", action="store_true",
+                        help="P1-2: required if destination exists — attests consent to overwrite")
     p_move.set_defaults(action="MOVE", _build=True, content="")
 
     p_rename = sub.add_parser("rename", help="Rename a note (high-risk, rewrites backlinks)")
     p_rename.add_argument("target")
     p_rename.add_argument("new_name")
+    p_rename.add_argument("--confirmed", action="store_true",
+                          help="P0-1: required — attests the user explicitly consented to rename")
+    p_rename.add_argument("--overwrite-confirmed", action="store_true",
+                          help="P1-2: required if target name exists — attests consent to overwrite")
     p_rename.set_defaults(action="RENAME", _build=True, content="")
 
     p_merge = sub.add_parser("merge", help="Merge absorbed into survivor (high-risk)")
     p_merge.add_argument("absorbed")
     p_merge.add_argument("survivor")
+    p_merge.add_argument("--confirmed", action="store_true",
+                         help="P0-1: required — attests the user explicitly consented to merge")
     p_merge.set_defaults(action="MERGE", _build=True, content="")
 
     p_apply = sub.add_parser("apply", help="Apply an approved decision JSON")

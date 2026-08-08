@@ -39,6 +39,20 @@ _SECRET_KEYS = {"ai.api_key"}
 # --------------------------------------------------------------------------- #
 # Subcommands
 # --------------------------------------------------------------------------- #
+def _mask_secrets(cfg: dict) -> dict:
+    """Return a deep copy of cfg with any secret (ai.api_key) masked (P1-3).
+
+    Ensures `config.py show` never prints a plaintext API key, including in the
+    'Raw config.json on disk' dump which previously echoed the file verbatim.
+    """
+    import copy
+    safe = copy.deepcopy(cfg)
+    ai = safe.get("ai")
+    if isinstance(ai, dict) and "api_key" in ai:
+        ai["api_key"] = config_store.mask(str(ai.get("api_key") or ""))
+    return safe
+
+
 def cmd_show(_args) -> int:
     cfg = config_store.load_raw_config()
     ai = config_store.get_ai_config()  # env-merged
@@ -58,8 +72,9 @@ def cmd_show(_args) -> int:
     print("Vault configured:", "YES" if config_store.is_vault_configured() else "NO — STOP and ask the user for the vault path before any note operation")
     print("AI configured:   ", "YES" if config_store.is_ai_configured() else "NO (smart two-stage flow unavailable — run `config.py set ai.*`)")
     print()
-    print("Raw config.json on disk:")
-    print(json.dumps(cfg, ensure_ascii=False, indent=2) if cfg else "{}")
+    # P1-3: mask secrets in the raw dump so the plaintext api_key is never echoed.
+    print("Raw config.json on disk (secrets masked):")
+    print(json.dumps(_mask_secrets(cfg), ensure_ascii=False, indent=2) if cfg else "{}")
     return 0
 
 

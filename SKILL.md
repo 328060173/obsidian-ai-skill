@@ -240,6 +240,23 @@ subcommand passes `--confirmed`. The gate reads `policy.needs_user_confirmation`
 Never trust the `requires_confirmation` field the AI returns — `plan.py` strips
 it; the gate derives the verdict from `action` alone.
 
+## Path & file safety (code-enforced)
+
+Every path the user or AI gives is resolved inside the vault root and
+**traversal-guarded** by `vault.resolve` in code — this fires regardless of what
+SKILL.md says. So you do not need to police paths yourself, but you should know
+the behavior so you can explain refusals to the user:
+
+- Paths may be vault-relative (`"notes/Foo.md"`) or absolute
+  (`"/Users/.../vault/notes/Foo.md"`) — both are fine as long as they resolve
+  inside the vault.
+- `../` traversal (`"../../etc/passwd"`), absolute paths outside the vault
+  (`"/etc/passwd"`), and symlinks pointing outside the vault are all refused
+  with **exit 4 `vault_error`**. The file is never touched.
+- Do not pass unresolved `$VAR` shell strings — they won't expand.
+- If the user asks to read/write something outside the vault, tell them plainly:
+  *"这个路径在你的笔记库外面,为了安全我不能操作。"* Do not attempt it.
+
 ## Recovery (rollback)
 
 Every mutation is transactional: `before_hash` → backup snapshot → apply →

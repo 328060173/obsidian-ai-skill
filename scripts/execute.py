@@ -795,15 +795,18 @@ def main(argv: list[str] | None = None) -> int:
                confirmed_help="required only if the target already exists — attests "
                                "explicit consent to overwrite the existing note")
     # P2-8: APPEND/UPDATE require confirmation per policy.RULES (requires_confirmation=True)
-    _add_write("append", "Append content to a note (requires confirmation)", "APPEND",
+    _add_write("append", "Append content to a note (requires --confirmed)", "APPEND",
                needs_confirmed=True)
-    _add_write("update", "Replace a note's body (frontmatter refreshed, requires confirmation)",
-               "UPDATE", needs_confirmed=True)
+    # UPDATE: no --confirmed shortcut — must go through prepare/diff/apply (rewrite is
+    # destructive; the two-stage flow forces a diff the user can review).
+    _add_write("update", "Replace a note's body — refused directly; use prepare/apply "
+                         "(rewrites the note, must go through diff + user consent)",
+               "UPDATE", needs_confirmed=False)
 
-    p_del = sub.add_parser("delete", help="Delete a note (high-risk)")
+    p_del = sub.add_parser("delete",
+                           help="Delete a note — refused directly; use prepare/apply "
+                                "(delete is irreversible, must go through diff + user consent)")
     p_del.add_argument("target")
-    p_del.add_argument("--confirmed", action="store_true",
-                       help="P0-1: required — attests the user explicitly consented to delete")
     p_del.set_defaults(action="DELETE", _build=True, content="")
 
     p_move = sub.add_parser("move", help="Move a note (high-risk, rewrites backlinks)")

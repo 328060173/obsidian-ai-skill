@@ -77,11 +77,15 @@ python3 scripts/config.py show              # 确认 Vault configured: YES
 | "搜 XXX" / "找含 XXX 的" | `execute.py search "XXX" --top 5` | 否 |
 | "建 X 笔记,内容是..." | `execute.py create "X" --content "..." --summary "..." --tags "a,b"` | X 必须不存在;已存在 → 拒绝,改用 UPDATE |
 | "给 X 末尾加..." | `execute.py append "X" --content "..." --confirmed` | 是,X 必须存在 |
-| "改 X 的内容为..." | `execute.py update "X" --content "..." --summary "..." --confirmed` | 是,X 必须存在 |
-| "删 X" | `execute.py delete "X" --confirmed` | 是 |
+| "改 X 的内容为..." | **走 prepare/apply**(见 §3),无 `--confirmed` 快捷路径 | 是,X 必须存在 |
+| "删 X" | **走 prepare/apply**(见 §3),无 `--confirmed` 快捷路径 | 是 |
 | "把 X 挪到 Y" | `execute.py move "X" "Y" --confirmed` | 是(Y 存在还需 --overwrite-confirmed) |
 | "把 X 改名 Y" | `execute.py rename "X" "Y" --confirmed` | 是(Y 存在还需 --overwrite-confirmed) |
 | "把 A 合并到 B" | `execute.py merge "A" "B" --confirmed` | 是 |
+
+> **DELETE / UPDATE 没有一键快捷路径**——它们破坏性大(删除不可逆、更新覆盖原文),
+> 必须走 §3 的两阶段(prepare → diff 给用户看 → 用户确认 → apply),让用户在 diff 阶段
+> 有机会喊停。其他动作(append/move/rename/merge)保留 `--confirmed`,但有 rollback 兜底。
 
 **命令模板:**
 ```
@@ -89,11 +93,10 @@ python3 scripts/execute.py read   "notes/Foo.md"
 python3 scripts/execute.py search "关键词" --top 5
 python3 scripts/execute.py create "notes/Foo.md" --content "..." --summary "..." --tags "a,b"
 python3 scripts/execute.py append  "notes/Foo.md" --content "..." --confirmed
-python3 scripts/execute.py update  "notes/Foo.md" --content "..." --summary "..." --confirmed
-python3 scripts/execute.py delete  "notes/Foo.md" --confirmed
 python3 scripts/execute.py move    "notes/Foo.md" "archive/Foo.md" --confirmed
 python3 scripts/execute.py rename  "notes/Foo.md" "FooRenamed" --confirmed
 python3 scripts/execute.py merge   "notes/Old.md" "notes/New.md" --confirmed
+# update / delete 没有 --confirmed 快捷路径 —— 走 §3 两阶段(prepare→diff→apply)
 ```
 
 **多行内容:** 用 `--content-file <临时文件>`(用你的 Write 工具写文件再传,字节精确,无 shell 引号问题)。
@@ -103,9 +106,10 @@ python3 scripts/execute.py merge   "notes/Old.md" "notes/New.md" --confirmed
 
 ## 3. 自己决策的流程(整理/合并/智能修改)
 
-用户说"整理/合并/看着办"这种含糊话时,**你自己分析**(不用调外部 AI):
+用户说"整理/合并/看着办"这种含糊话时,**你自己分析**(不用调外部 AI)。
+**DELETE / UPDATE 也必须走这个流程**(它们没有 `--confirmed` 快捷路径)。
 
-**① 检索 + 读:** `search` 找候选,`read` 读 body,自己判断该 MERGE/UPDATE/CREATE 哪个。
+**① 检索 + 读:** `search` 找候选,`read` 读 body,自己判断该 MERGE/UPDATE/CREATE/DELETE 哪个。
 ```
 python3 scripts/execute.py search "会议主题" --top 10
 python3 scripts/execute.py read "projects/foo.md"

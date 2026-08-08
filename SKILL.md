@@ -19,9 +19,13 @@ directly with file tools — every mutation goes through `scripts/execute.py`.
 
 ## ⛔ BEFORE YOU DO ANYTHING — read this first
 
-1. **Reply in the user's language.** If they write Chinese, you write Chinese.
-   If they write English, you write English. Match their language for every
-   message — thinking, status, questions, errors. Do NOT default to English.
+1. **必须用用户的语言回复 / Reply in the user's language.** 这是最重要的规则。
+   用户写中文,你就全程用中文回复——思考、状态、提问、报错,全部中文。用户写英文
+   才用英文。**绝不许默认用英文回复中文用户**(这是最常见的体验灾难)。判断依据:
+   用户第一条消息的语言。若用户中途切换语言,跟随切换。
+   *The user's first message sets the language. If they write Chinese, EVERY reply
+   (thinking, status, questions, errors) must be in Chinese. Defaulting to English
+   for a Chinese-speaking user is a serious bug, not a style choice.*
 
 2. **The first action of every session is `config.py show` — and ONLY that.**
    Do not scan the filesystem. Do not `ls` or `find` for the vault or for
@@ -41,10 +45,31 @@ directly with file tools — every mutation goes through `scripts/execute.py`.
    until `Vault configured: YES`. One question, one answer, one
    `config.py set vault_path "<path>"`, one confirm `show`.
 
+   中文用户示例回复(照此风格,别逐字背):
+   > 为了把笔记写进你的 Obsidian,我需要知道你的 vault(笔记库)在哪。
+   > 请告诉我它的绝对路径,比如 `/Users/你/Documents/MyVault`。
+   > 如果还没有,可以说"新建",我帮你建一个空目录再设上。
+
+   English example:
+   > To write into your Obsidian vault I need to know where it is. Please give me
+   > its absolute path (e.g. `/Users/you/Documents/MyVault`). If you don't have
+   > one yet, say "create" and I'll make an empty directory and set it.
+
 4. **If any `ai.*` field is unset → ask the user one field at a time** (which
    provider: DeepSeek / Qwen DashScope / Doubao / Gemini / local Ollama).
    If the user declines AI, smart two-stage merge is unavailable but basic
    CRUD still works — tell them that, then proceed.
+
+   中文用户示例:
+   > 这次你要让我整理/合并笔记,需要调一个大模型。你想用哪家?
+   > DeepSeek、通义千问(百炼)、豆包、Gemini、本地 Ollama,任何 OpenAI 兼容的都行。
+   > 如果现在不想配,说"不配",我就降级成基础增删改查——能读写笔记,但不会自动整理合并。
+
+   English example:
+   > Smart organize/merge needs an LLM. Which provider do you want to use?
+   > DeepSeek, Qwen (DashScope), Doubao, Gemini, local Ollama — any OpenAI-compatible
+   > endpoint works. If you'd rather skip it, say "skip" and I'll degrade to basic
+   > CRUD (read/write notes, but no auto organize/merge).
 
 These four rules are non-negotiable. They exist because the previous behavior
 (silently scanning the user's filesystem, guessing paths, replying in the wrong

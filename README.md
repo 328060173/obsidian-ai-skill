@@ -13,6 +13,31 @@ Layer 3  scripts/policy.py         ← hardcoded rule matrix; gates every mutati
 Layer 4  scripts/execute.py …      ← the only writer; hash-check, backup, rollback
 ```
 
+## 中文简介
+
+一个**安全第一**的 Agent Skill,用来管理本地 [Obsidian](https://obsidian.md) 笔记库。
+
+核心理念:**AI 帮你整理知识,但 AI 永不拥有最终修改权,也不碰底层文件操作。**
+所有改动都经四层管道,带哈希校验、自动备份、事务回滚——改错了能一键撤回。
+
+适合谁用:
+- 用 Obsidian 记笔记,想让 AI 帮忙自动整理、合并相关笔记
+- 但不放心让 AI 直接改文件,要有确认、能回滚、防误删
+- 给 Claude Code / Cursor / 通义千问等 Agent 装上,用自然语言操作笔记库
+
+主要能力:
+- 基础增删改查:create / read / search / append / update / delete / move / rename / merge
+- 智能两阶段:AI 分析意图 → 出决策 → 你看 diff 确认 → 执行(任何改动都需你点头)
+- 安全护栏:路径穿越防护、危险操作强制确认、AI 不能自签确认、CREATE 不许隐式覆盖
+- 事务可逆:每个操作有 `operation_id`,rollback 精确恢复(含 backlink 回滚)
+- 数据完整:CRLF / 代码块 / wikilink / 表格 / 中文 emoji 全程不破坏
+
+无需 `pip install`,纯 Python 标准库,装上就能用。配一个大模型(DeepSeek / 通义千问 /
+豆包 / Gemini / 本地 Ollama,任选)即可开启智能整理;不配也能用基础增删改查。
+
+详见 [SKILL.md](SKILL.md) 与 [AUDIT_REPORT.md](AUDIT_REPORT.md)。
+
+
 ## Requirements
 
 - Python 3.10+ (uses only the standard library; **no `pip install` required**).

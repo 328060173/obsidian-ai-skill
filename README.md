@@ -1,6 +1,8 @@
 # obsidian-ai-skill
 
-A safety-first Agent Skill for managing a local [Obsidian](https://obsidian.md) vault.
+An Agent Skill for managing a local [Obsidian](https://obsidian.md) vault, doing
+everything in the safest way practically possible — every mutation is hash-guarded,
+backed up, and reversible.
 
 **AI assists in organizing your knowledge, but AI never owns the final modification
 authority or the low-level execution strategy.** The project is split into four strictly
@@ -15,7 +17,7 @@ Layer 4  scripts/execute.py …      ← the only writer; hash-check, backup, ro
 
 ## 中文简介
 
-一个**安全第一**的 Agent Skill,用来管理本地 [Obsidian](https://obsidian.md) 笔记库。
+一个用**尽可能安全的方式**管理本地 [Obsidian](https://obsidian.md) 笔记库的 Agent Skill。
 
 核心理念:**AI 帮你整理知识,但 AI 永不拥有最终修改权,也不碰底层文件操作。**
 所有改动都经四层管道,带哈希校验、自动备份、事务回滚——改错了能一键撤回。

@@ -1,15 +1,16 @@
 ---
 name: obsidian-ai-skill
-description: Manage an Obsidian vault with a safety-first, four-layer pipeline — AI proposes, Policy gates, the Executor writes with hash checks and rollback.
+description: Manage an Obsidian vault with a four-layer pipeline that maximizes safety — AI proposes, Policy gates, the Executor writes with hash checks and rollback.
 platforms: [linux, macos, windows]
 ---
 
 # Obsidian AI Skill
 
-Read, search, create, and edit notes in an Obsidian vault with a strict safety
-model. **Safety is enforced by the Python scripts, not by this file.** This file
-only tells you *which script to call when*; the scripts themselves refuse
-dangerous operations regardless of what you or the AI claim.
+Read, search, create, and edit notes in an Obsidian vault, doing everything in
+the safest way practically possible. **Safety is enforced by the Python scripts,
+not by this file.** This file only tells you *which script to call when*; the
+scripts themselves refuse dangerous operations regardless of what you or the AI
+claim.
 
 > **AI assists in organizing knowledge, but AI never owns the final modification
 > authority or the low-level execution strategy.**
@@ -113,19 +114,29 @@ user declines AI, smart two-stage merge is unavailable but basic CRUD still work
 
 ### A. Basic CRUD / search (no AI needed)
 
-When the user gives exact content, drive `execute.py` directly. Works with no AI
-configured.
+When the user gives exact content (not natural language to "organize"), drive
+`execute.py` directly. This works with no AI configured (degradation mode).
 
+**Read-only (no confirmation, auto-execute):**
 ```
-python3 scripts/execute.py read "notes/Foo.md"
+python3 scripts/execute.py read   "notes/Foo.md"
 python3 scripts/execute.py search "kernel scheduling" --top 5
-python3 scripts/execute.py create "notes/Foo.md" --content "..." --summary "..." --tags "a,b"
 ```
 
-Actions that modify existing data require `--confirmed` (attests you obtained
-explicit user consent). `MOVE`/`RENAME` onto an existing file also require
-`--overwrite-confirmed`.
+**CREATE — no confirmation ONLY if the target does not exist.** If the target
+file already exists, CREATE is treated as an overwrite and is refused (exit 8)
+unless you pass `--confirmed` after getting explicit user consent. Never silently
+overwrite a note:
+```
+python3 scripts/execute.py create "notes/Foo.md" --content "..." --summary "..." --tags "a,b"
+# if notes/Foo.md already exists → exit 8; re-run with --confirmed (or use UPDATE)
+```
 
+**Modify existing data — ALWAYS requires `--confirmed`.** APPEND/UPDATE/DELETE/
+MOVE/RENAME/MERGE all mutate existing notes. You must obtain the user's explicit
+verbal consent FIRST, then pass `--confirmed` (which attests that consent). If
+you run these without `--confirmed` the executor refuses (exit 8) and writes
+nothing — this is a code-layer hard gate, not a suggestion:
 ```
 python3 scripts/execute.py append  "notes/Foo.md" --content "..." --confirmed
 python3 scripts/execute.py update  "notes/Foo.md" --content "..." --summary "..." --confirmed
@@ -135,37 +146,81 @@ python3 scripts/execute.py rename  "notes/Foo.md" "FooRenamed" --confirmed
 python3 scripts/execute.py merge   "notes/Old.md" "notes/New.md" --confirmed
 ```
 
-**Multiline content:** prefer `--content-file <path>` (byte-exact, no shell
-quoting). The inline `--content` decodes `\n`/`\t`/`\r`/`\\` for convenience but
-must not be used for notes that legitimately contain a literal `\n` (e.g. a code
-block documenting `r"\n"`) — use `--content-file` there. See `execute.py --help`.
+**Overwrite case for MOVE/RENAME:** if the destination already exists, the
+command is refused (exit 9 `overwrite_refused`) even with `--confirmed`. To
+overwrite, you need **both** `--confirmed` AND `--overwrite-confirmed`, and only
+after the user explicitly agreed to overwrite (both the source and destination
+are backed up, so rollback can restore either):
+```
+python3 scripts/execute.py move "notes/src.md" "notes/existing.md" --confirmed --overwrite-confirmed
+```
+
+**How to pass multiline content:**
+- Prefer `--content-file <path>` — write the exact body to a temp file with your
+  Write tool (no shell quoting), then point the script at it. Byte-exact, never
+  escape-decoded. Use this for anything multiline, especially code blocks.
+- The inline `--content "..."` decodes `\n`/`\t`/`\r`/`\\` to real chars for
+  convenience (so `--content "a\nb"` produces a real newline). Do NOT use it for
+  notes that legitimately contain a literal `\n` (e.g. a code block showing
+  `r"\n"`) — use `--content-file` there. See `execute.py --help` for the detail.
 
 ### B. Smart two-stage flow (AI proposes, you confirm)
 
-When the user gives natural language ("add this meeting note and merge it with
-whatever exists"), run the staged pipeline:
+When the user gives natural language like *"add this meeting note and merge it
+with whatever exists"* or *"整理一下这周的日记和相关的笔记"*, run the staged
+pipeline. **You must follow this exact sequence — do not skip steps.**
 
+**Stage 1 — analyze + retrieve candidates.** Pass the user's request in their
+own words. Returns AI analysis (keywords/topics/tags/search_queries) plus the
+Top N candidate notes (path + body + score):
 ```
-# 1. analyze + retrieve candidates
 python3 scripts/analyze.py "the user's request, in their words" --top 5
+```
 
-# 2. AI decision (plan.py strips any attestation the AI emits)
-python3 scripts/plan.py --content "the new content" --candidates '<stage-1 JSON>'
+**Stage 2 — AI decision.** Pass the new content and the candidates from Stage 1.
+`plan.py` strips any `confirmed`/`requires_confirmation` the AI emits (so the AI
+cannot self-sign). Returns a decision JSON `{action, target, content, ...}`
+where `action ∈ {CREATE, APPEND, UPDATE, MERGE, NO_CHANGE, MOVE, DELETE, RENAME}`:
+```
+python3 scripts/plan.py --content "the new content" --candidates '<stage-1 candidates JSON>'
+```
+If the decision is `NO_CHANGE`, stop and tell the user the content is already
+well-represented — nothing to do.
 
-# 3. Hash Check 1 + policy verdict
+**Stage 3 — Hash Check 1 + Policy verdict.** `prepare` stamps `_before_hash`
+(so `apply` can later detect if the user edited the file mid-flow). `policy.py`
+returns `proceed` (auto) or `halt_and_ask_user` (needs confirmation, derived
+from `action` alone — it ignores the AI's `requires_confirmation`):
+```
 python3 scripts/execute.py prepare --decision '<decision JSON>'   # stamps _before_hash
 python3 scripts/policy.py   --decision '<decision JSON>'           # proceed or halt_and_ask_user
-
-# 4. show the diff and ask the user
-python3 scripts/diff.py --decision '<decision JSON>'
-
-# 5. Hash Check 2 + execute (carry your consent as "confirmed": true)
-python3 scripts/execute.py apply --decision '<decision JSON (with _before_hash) + "confirmed": true>'
 ```
 
-Returns an `operation_id`. For `MOVE`/`RENAME` onto an existing file, also add
-`"overwrite_confirmed": true`. `plan.py` strips `confirmed`/`requires_confirmation`
-from AI output, so only your Layer-1 attestation arms the gate.
+**Stage 4 — Show the diff, then ASK THE USER.** If policy says
+`halt_and_ask_user` (i.e. any of APPEND/UPDATE/MERGE/MOVE/RENAME/DELETE, or
+CREATE onto an existing file), you MUST show the diff and obtain explicit verbal
+consent before executing. Do not apply on your own:
+```
+python3 scripts/diff.py --decision '<decision JSON>'
+```
+Present the diff to the user in their language. Ask clearly: *"这样可以吗?确认执行?"*
+Only after the user says yes do you proceed to Stage 5.
+
+**Stage 5 — Hash Check 2 + execute.** Carry the user's consent as
+`"confirmed": true` (strict boolean). The executor re-verifies the file hasn't
+changed since Stage 3 (catches edits the user made while you were confirming),
+backs up, writes, and records the transaction. Returns an `operation_id`:
+```
+python3 scripts/execute.py apply --decision '<decision JSON (with _before_hash) + "confirmed": true>'
+```
+For `MOVE`/`RENAME` onto an existing file, also add `"overwrite_confirmed": true`
+(after the user explicitly agreed to overwrite). `plan.py` already stripped any
+`confirmed`/`requires_confirmation` the AI emitted, so only your Layer-1
+attestation arms the gate.
+
+**If apply returns `hash_mismatch` (exit 3):** the user edited the file while you
+were confirming. Do NOT retry blindly. Tell the user the file changed, show the
+new state, and ask whether to redo the analysis.
 
 ## The confirmation gate (code-enforced — non-negotiable)
 
@@ -185,15 +240,43 @@ subcommand passes `--confirmed`. The gate reads `policy.needs_user_confirmation`
 Never trust the `requires_confirmation` field the AI returns — `plan.py` strips
 it; the gate derives the verdict from `action` alone.
 
-## Recovery
+## Recovery (rollback)
 
+Every mutation is transactional: `before_hash` → backup snapshot → apply →
+`after_hash` → history record. Each returns an `operation_id` — **always tell the
+user the `operation_id` after a mutation**, so they (or you) can roll it back.
+
+**How to get the op_id to roll back:**
+- Every `apply` / CRUD mutation prints `operation_id` in its JSON output.
+- If the user says "撤回刚才那个 / undo the last thing" and you don't have the
+  op_id in context, look in `<vault>/.obsidian-ai/history/` — the most recent
+  `op_*.json` file (by mtime) is usually it. Read it to confirm the action/target
+  match what the user means, then roll it back.
+
+**Roll back an operation:**
 ```
-python3 scripts/rollback.py <operation_id>          # refuses if the vault drifted since
-python3 scripts/rollback.py <operation_id> --force   # override (may clobber later edits)
+python3 scripts/rollback.py <operation_id>
+```
+This restores every target file from its backup snapshot (or deletes it, for
+files the op created). For MOVE/RENAME it does a precise reverse move (source
+restored, destination removed or restored to its pre-op content, backlinks
+reversed) — no orphan files. For MERGE it restores the absorbed note and
+reverts the survivor + backlinks.
+
+**Drift refusal:** rollback refuses (exit 2) if a target's current hash no longer
+matches the op's `after_hash` — meaning the vault changed since the op (the user
+edited something after). This protects later edits from being clobbered. Tell the
+user: *"那次操作之后文件又被改过了,直接回滚会覆盖后来的修改。确认要强制回滚吗?"*
+Only if the user explicitly says yes, use `--force`:
+```
+python3 scripts/rollback.py <operation_id> --force   # may clobber later edits — explicit override
 ```
 
-Every mutation is transactional: `before_hash` → backup → apply → `after_hash` →
-history record. Rollback restores the pre-op state from the backup snapshot.
+**What rollback cannot undo:** a rollback is itself a history entry; you can
+roll back a rollback the same way. But rollback does not restore notes that were
+deleted by a rollback's `--force` if they had unsaved later edits — `--force` is
+a deliberate override. Encourage the user to check the diff before forcing.
+
 Backups live in `<vault>/.obsidian-ai/backups/<op_id>/`; history in
 `<vault>/.obsidian-ai/history/<op_id>.json`.
 

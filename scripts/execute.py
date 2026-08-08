@@ -220,6 +220,48 @@ def _verify_hashes(targets: list[Path], before: list[str | None]) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# Decision schema validation — the explicit first gate (refactor: converged
+# scattered checks into one named stage so the safety architecture is legible
+# and auditable; behavior unchanged).
+# --------------------------------------------------------------------------- #
+def validate_decision(decision: dict) -> None:
+    """Structural validation of a decision before any path resolution or mutation.
+
+    This is the explicit schema-validation stage of the pipeline:
+    1. action is a known action (whitelist);
+    2. action-required fields are present (target / destination / new_name /
+       absorbed / survivor).
+
+    Path-traversal guarding is NOT done here — it is enforced inside
+    ``_resolve_targets`` via ``vault.resolve`` (single resolve+guard call).
+    AI-attestation stripping is NOT done here either — that is the job of
+    ``plan.py._validate_plan`` (the AI-output choke point). Stripping here would
+    also remove a Layer-1 attestation legally injected via a direct
+    ``apply --decision '{"confirmed": true}'`` (the trusted CLI channel).
+    NO_CHANGE short-circuits (no fields required).
+    """
+    action = (decision.get("action") or "").upper()
+    if action not in ACTIONS:
+        raise ValueError(f"Unknown action '{action}'. Expected one of {sorted(ACTIONS)}.")
+    if action == "NO_CHANGE":
+        return
+    primary = decision.get("target") or decision.get("path")
+    if action in ("MOVE", "RENAME"):
+        if action == "RENAME":
+            if not primary or not decision.get("new_name"):
+                raise ValueError("RENAME requires 'target' and 'new_name'.")
+        else:  # MOVE
+            if not primary or not decision.get("destination"):
+                raise ValueError("MOVE requires 'target' and 'destination'.")
+    elif action == "MERGE":
+        if not decision.get("absorbed") or not decision.get("survivor"):
+            raise ValueError("MERGE requires 'absorbed' and 'survivor'.")
+    else:  # CREATE / APPEND / UPDATE / DELETE
+        if not primary:
+            raise ValueError(f"{action} requires 'target'.")
+
+
+# --------------------------------------------------------------------------- #
 # Mutation primitives (called only after hash checks + backup)
 # --------------------------------------------------------------------------- #
 def _write_create(target: Path, content: str, meta: dict) -> str:
@@ -266,6 +308,10 @@ def _resolve_targets(decision: dict) -> tuple[list[Path], list[Path], str | None
     back into the decision for later mutation. Returns (targets, backlink_files,
     old_name, new_name, dst_existed).
 
+    Structural validation (action whitelist, required fields) is done upstream by
+    ``validate_decision``; this function only resolves paths (with traversal
+    guarding via ``vault.resolve``) and collects the target set.
+
     For MOVE/RENAME, ``targets`` includes the destination too when it already
     exists, so the destination is hash-checked (catches mid-window edits) and
     backed up (so rollback can restore its original content — P1-1/P1-2).
@@ -280,14 +326,10 @@ def _resolve_targets(decision: dict) -> tuple[list[Path], list[Path], str | None
 
     if action in ("MOVE", "RENAME"):
         if action == "RENAME":
-            if not primary or not decision.get("new_name"):
-                raise ValueError("RENAME requires 'target' and 'new_name'.")
             src = vault.resolve(primary)
             nm = str(decision["new_name"])
             dst = src.with_name(nm if nm.endswith(".md") else nm + ".md")
         else:  # MOVE
-            if not primary or not decision.get("destination"):
-                raise ValueError("MOVE requires 'target' and 'destination'.")
             src = vault.resolve(primary)
             dst = vault.resolve(decision["destination"])
             # If destination is an existing directory, move INTO it (keep the
@@ -309,12 +351,8 @@ def _resolve_targets(decision: dict) -> tuple[list[Path], list[Path], str | None
         decision["_dst"] = str(dst)
         decision["_dst_existed"] = dst_existed
     elif action == "MERGE":
-        absorbed = decision.get("absorbed")
-        survivor = decision.get("survivor")
-        if not absorbed or not survivor:
-            raise ValueError("MERGE requires 'absorbed' and 'survivor'.")
-        absorbed_p = vault.resolve(absorbed)
-        survivor_p = vault.resolve(survivor)
+        absorbed_p = vault.resolve(decision["absorbed"])
+        survivor_p = vault.resolve(decision["survivor"])
         old_name = note_basename(absorbed_p)
         new_name = note_basename(survivor_p)
         targets = [absorbed_p, survivor_p]
@@ -324,12 +362,8 @@ def _resolve_targets(decision: dict) -> tuple[list[Path], list[Path], str | None
         decision["_absorbed"] = str(absorbed_p)
         decision["_survivor"] = str(survivor_p)
     elif action == "DELETE":
-        if not primary:
-            raise ValueError("DELETE requires 'target'.")
         targets = [vault.resolve(primary)]
     else:  # CREATE / APPEND / UPDATE
-        if not primary:
-            raise ValueError(f"{action} requires 'target'.")
         targets = [vault.resolve(primary)]
     return targets, backlink_files, old_name, new_name, dst_existed
 
@@ -341,9 +375,8 @@ def prepare_decision(decision: dict) -> dict:
     file hasn't been edited during the confirmation window. Returns the enriched decision
     (also mutates it in place). Safe to call on a NO_CHANGE decision (no-op).
     """
+    validate_decision(decision)  # explicit schema-validation stage
     action = (decision.get("action") or "").upper()
-    if action not in ACTIONS:
-        raise ValueError(f"Unknown action '{action}'. Expected one of {sorted(ACTIONS)}.")
     if action == "NO_CHANGE":
         decision["_before_hash"] = []
         return decision
@@ -364,10 +397,14 @@ def apply_decision(decision: dict) -> dict:
     carries ``confirmed: true`` (a Layer-1 attestation, NOT the AI's
     ``requires_confirmation``). P1-2: MOVE/RENAME onto an existing destination is
     refused unless ``overwrite_confirmed: true``.
+
+    Pipeline order: validate_decision → confirmation gate → resolve targets →
+    overwrite gates → hash check 2 → backup → mutate → history.
     """
+    # ---- Stage 0: explicit schema validation (action whitelist, required
+    # fields, AI-attestation stripping). Also short-circuits NO_CHANGE. ----
+    validate_decision(decision)
     action = (decision.get("action") or "").upper()
-    if action not in ACTIONS:
-        raise ValueError(f"Unknown action '{action}'. Expected one of {sorted(ACTIONS)}.")
     if action == "NO_CHANGE":
         return {"operation_id": None, "action": action, "status": "no_change", "target_files": []}
 

@@ -576,8 +576,35 @@ P3-1 无 LICENSE · P3-2 无测试/ruff/CI · P3-3 `.gitignore` 缺 `.claude/`/`
 
 ## 修复后状态
 
-- **P0:0** · **P1:0** · **P2:0** · **P3:1**(仅 P3-7 stdlib 解析器能力边界,未动)
-- **总分**:88 / 100(较第六轮 +10:LICENSE + ruff + 死代码 + 纵深防御 + 自引用 + 文档措辞)
+- **P0:0** · **P1:0** · **P2:0** · **P3:0**
+- **总分**:90 / 100(较 P3 修复轮 +2:P3-7 stdlib 多行 round-trip 保真)
 - **Release Status**: **RELEASE**
 
-> `ruff check` 与 `compileall` 均通过,全量回归无退化。剩余 P3-7 为 PyYAML 缺失时的 stdlib 解析器能力边界(非阻塞,文档已建议安装 PyYAML)。**可发布。**
+> `ruff check` 与 `compileall` 均通过,全量回归无退化。P0/P1/P2/P3 全部清零。**可发布。**
+
+---
+
+## P3-7 补充修复(2026-08-08)
+
+> 原计划 P3-7(stdlib 解析器能力边界)未动,本轮补低成本兜底:让 stdlib 解析器对无法识别的行(多行块续行)原样保留,实现多行 summary 的 round-trip 保真。不实现完整 mini-YAML(仍建议安装 PyYAML 获得最佳体验)。
+
+### 修改的文件
+`scripts/frontmatter.py`(`_stdlib_parse` / `_coerce` / `_quote`)。
+
+### 修复方式
+- **`_stdlib_parse`**:识别 YAML 多行块标记(`|`/`|+`/`|`/`>` 等),其后续不匹配 `key: value`/`- item` 的缩进行作为 current_key 的字符串续行保留(而非静默丢弃)。
+- **`_quote`**:含换行/制表符的字符串序列化为双引号 YAML 字符串(换行转义为 `\n`),保证序列化输出是合法 YAML(否则裸换行破坏 `key: value` 结构)。
+- **`_coerce`**:双引号字符串解转义(`\n`/`\t`/`\r`/`\\`/`\"` → 真字符),单引号字符串按 YAML 规则(`''`→`'`)。与 `_quote` 配对,实现 round-trip 保真。
+
+### 回归测试(隔离 /tmp vault,PyYAML 强制关闭走 stdlib 路径)
+- stdlib 多行 `summary: |` 块解析 → `'第一行多行\n第二行多行'`(真换行)✓
+- serialize → `summary: "第一行多行\n第二行多行"`(合法 YAML 双引号)✓
+- 二次解析 → summary 保真(== 原始)✓
+- 双引号多行直接 serialize → round-trip 保真 ✓
+- PyYAML 正常路径(CRUD/frontmatter/rollback/CRLF/确认门/AI 自签)全量回归无退化 ✓
+- `ruff check` + `compileall` 通过 ✓
+
+### 最终状态
+- **P0:0 · P1:0 · P2:0 · P3:0**
+- **总分 90/100 · Release Status: RELEASE**
+- 全部审计发现项清零。剩余 UNVERIFIED(非 bug,需真实环境):真实 DeepSeek/Qwen/Doubao 端到端连通性;certifi 缺失时 macOS 系统 keychain 加载表现。

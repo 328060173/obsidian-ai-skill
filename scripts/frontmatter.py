@@ -66,7 +66,15 @@ def split_frontmatter(text: str) -> tuple[dict, str]:
 
 
 def _stdlib_parse(raw: str) -> dict:
-    """Minimal parser for the fixed schema: scalars and ``- item`` lists."""
+    """Minimal parser for the fixed schema: scalars and ``- item`` lists.
+
+    P3-7: unrecognized non-blank lines (e.g. YAML ``|``/``>`` multiline block
+    continuations, or anything this minimal parser does not model) are preserved
+    as continuations of the current key's string value rather than silently
+    dropped. This keeps round-trip lossless for multiline ``summary``/``change_
+    summary`` values when PyYAML is absent. PyYAML, when present, is always
+    preferred and handles these natively.
+    """
     data: dict[str, Any] = {}
     current_key = None
     for line in raw.splitlines():
@@ -80,18 +88,45 @@ def _stdlib_parse(raw: str) -> dict:
         if kv:
             key, val = kv.group(1), kv.group(2)
             current_key = key
-            if val.strip() == "":
+            vstrip = val.strip()
+            if vstrip == "":
                 data[key] = []  # list pending items
+            elif vstrip in ("|", "|-", "|+", ">", ">-", ">+"):
+                # YAML multiline block marker — content follows on indented lines;
+                # collect subsequent unrecognized lines into this key.
+                data[key] = ""
             else:
                 data[key] = _coerce(val)
+            continue
+        # Unrecognized line: preserve as a continuation of the current key's
+        # string value (multiline block content) instead of dropping it.
+        if current_key is not None and isinstance(data.get(current_key), str):
+            existing = data.get(current_key)
+            data[current_key] = (existing + "\n" + line.strip()) if existing else line.strip()
     return data
 
 
 def _coerce(val: str) -> Any:
     v = val.strip()
-    # strip surrounding quotes
-    if (v.startswith('"') and v.endswith('"')) or (v.startswith("'") and v.endswith("'")):
-        return v[1:-1]
+    # double-quoted string: unescape YAML/JSON-style escapes (P3-7: \n from
+    # serialized multiline values must round-trip back to a real newline)
+    if len(v) >= 2 and v.startswith('"') and v.endswith('"'):
+        inner = v[1:-1]
+        out = []
+        i = 0
+        while i < len(inner):
+            c = inner[i]
+            if c == "\\" and i + 1 < len(inner):
+                nxt = inner[i + 1]
+                out.append({"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"'}.get(nxt, "\\" + nxt))
+                i += 2
+            else:
+                out.append(c)
+                i += 1
+        return "".join(out)
+    # single-quoted string: only '' → '
+    if len(v) >= 2 and v.startswith("'") and v.endswith("'"):
+        return v[1:-1].replace("''", "'")
     # inline list [a, b]
     if v.startswith("[") and v.endswith("]"):
         inner = v[1:-1].strip()
@@ -134,9 +169,11 @@ def _stdlib_dump(data: dict) -> str:
 
 
 def _quote(s: str) -> str:
-    # Quote strings that contain colons, leading/trailing spaces, or are empty, to be safe.
-    if s == "" or ":" in s or s != s.strip() or s.startswith(('"', "'")):
-        return '"' + s.replace('"', '\\"') + '"'
+    # Quote strings that contain colons, newlines, leading/trailing spaces, or are
+    # empty, so the serialized YAML stays valid (P3-7: multiline values must be
+    # quoted, otherwise the bare newline breaks the `key: value` line structure).
+    if s == "" or ":" in s or "\n" in s or "\t" in s or s != s.strip() or s.startswith(('"', "'")):
+        return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
     return s
 
 

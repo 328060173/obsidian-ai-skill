@@ -130,3 +130,36 @@ obsidian-ai-skill/
     ├── config.py             # config CLI: show/get/set/test
     └── util.py               # hashing + operation-id
 ```
+
+## Acknowledgements
+
+The base note-taking skill is derived from
+[Nous Research's hermes-agent](https://github.com/NousResearch/hermes-agent)
+(note-taking/obsidian skill, MIT License). Many thanks to Nous Research for the
+upstream work.
+
+Everything beyond that base — the four-layer safety architecture, the
+AI/Policy/Executor pipeline, the hash-guarded transaction system with backup &
+rollback, the code-layer confirmation gate, schema validation, and the
+multi-round audit hardening — is original to this project.
+
+## Author
+
+**xpd** · speeddong@outlook.com
+
+License: Apache-2.0 (this project) · MIT (upstream hermes-agent skill, retained
+as required). See [LICENSE](LICENSE) for the full notices.
+
+## Another project by the author
+
+If browser-tab hoarding is your problem too, try **Tab Master (浏览器标签大师)** —
+
+- **Tab backup** — archive all open tabs in one click; survive reinstall / new machine
+- **Auto backup** — background session saving; recover even after a crash or power loss
+- **One-click "call it a day"** — collapse & save all tabs, resume tomorrow
+- Four views (tile / list / icon / tree), smart sort & grouping
+- State-aware (playing / muted / unsaved form), custom marks, focus mode, bulk ops
+- Bilingual (中/EN), Mac & Windows
+
+🌐 Official site: <https://www.ouu365.com> · search「浏览器标签大师」on the Chrome / Edge
+extension store.

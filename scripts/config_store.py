@@ -101,9 +101,11 @@ def is_vault_configured() -> bool:
 def get_ai_config() -> dict[str, str]:
     """Return the AI provider config as ``{base_url, model, api_key}``.
 
-    Each field is resolved env-first, then config.json. Fields that are unset
-    are returned as empty strings. Use :func:`is_ai_configured` to check
-    completeness — if any field is missing, the router raises ``AIUnavailable``.
+    .. deprecated::
+       This skill no longer has a built-in LLM — the host agent does all
+       analysis. These fields are read only for backward compatibility with
+       older ``config.json`` files that still carry an ``ai`` block; they are
+       ignored by the executor. Kept so old configs don't error on load.
     """
     raw = load_raw_config().get("ai") or {}
     if not isinstance(raw, dict):
@@ -116,7 +118,8 @@ def get_ai_config() -> dict[str, str]:
 
 
 def is_ai_configured() -> bool:
-    """True iff all three AI fields (base_url, model, api_key) are non-empty."""
+    """Deprecated: this skill has no built-in LLM. Always returns False-ish for
+    new configs; kept for backward compatibility."""
     cfg = get_ai_config()
     return all(cfg.values())
 

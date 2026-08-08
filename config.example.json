@@ -1,18 +1,5 @@
 {
-  "_comment": "Copy this file to config.json and fill in real values. Or better — let the skill set it for you via: python3 scripts/config.py set vault_path <path> ; config.py set ai.base_url <url> ; config.py set ai.model <name> ; config.py set ai.api_key <key>. Then run `config.py test` to verify. config.json is gitignored.",
+  "_comment": "Copy this file to config.json and fill in your vault path. Or let the skill set it via: python3 scripts/config.py set vault_path <path>. Then `config.py show` to confirm. config.json is gitignored. NOTE: this skill has NO built-in LLM — the host agent (Claude Code / Codex / Cursor / 通义千问) does all analysis. No ai.* fields needed.",
 
-  "vault_path": "/abs/path/to/your/obsidian/vault",
-
-  "ai": {
-    "_comment": "Any OpenAI-compatible /chat/completions endpoint. Examples:",
-    "_comment_deepseek": "base_url https://api.deepseek.com/v1/chat/completions, model deepseek-chat",
-    "_comment_qwen":     "base_url https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions, model qwen-plus",
-    "_comment_doubao":   "base_url https://ark.cn-beijing.volces.com/api/v3/chat/completions, model <your-ark-endpoint-id>",
-    "_comment_openai":   "base_url https://api.openai.com/v1/chat/completions, model gpt-4o-mini",
-    "_comment_ollama":   "base_url http://localhost:11434/v1/chat/completions, model llama3 (api_key any non-empty string)",
-
-    "base_url": "https://api.deepseek.com/v1/chat/completions",
-    "model": "deepseek-chat",
-    "api_key": "sk-replace-with-your-key"
-  }
+  "vault_path": "/abs/path/to/your/obsidian/vault"
 }

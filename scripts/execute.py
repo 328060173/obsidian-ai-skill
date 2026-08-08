@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
 import sys
 from collections.abc import Iterable
 from pathlib import Path
@@ -553,7 +554,10 @@ def _mutate(
         src = Path(decision["_src"])
         dst = Path(decision["_dst"])
         ensure_dir(dst.parent)
-        src.rename(dst)
+        # P1-1 (cross-platform): shutil.move handles cross-device moves on Windows
+        # (Path.rename raises OSError on cross-drive moves). On same-device it
+        # delegates to os.rename, preserving atomicity.
+        shutil.move(str(src), str(dst))
         # P3-10: if the renamed note referenced itself (``[[old_name]]`` in its own
         # body), it appears in backlink_files under the now-stale src path. Rewrite
         # that entry to dst (where the content now lives) so the self-reference is

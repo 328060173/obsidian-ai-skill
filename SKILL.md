@@ -48,13 +48,15 @@ directly with file tools — every mutation goes through `scripts/execute.py`.
 
    中文用户示例回复(照此风格,别逐字背):
    > 为了把笔记写进你的 Obsidian,我需要知道你的 vault(笔记库)在哪。
-   > 请告诉我它的绝对路径,比如 `/Users/你/Documents/MyVault`。
+   > 请告诉我它的绝对路径,比如 macOS `/Users/你/Documents/MyVault`,
+   > 或 Windows `C:\Users\你\Documents\MyVault`。
    > 如果还没有,可以说"新建",我帮你建一个空目录再设上。
 
    English example:
    > To write into your Obsidian vault I need to know where it is. Please give me
-   > its absolute path (e.g. `/Users/you/Documents/MyVault`). If you don't have
-   > one yet, say "create" and I'll make an empty directory and set it.
+   > its absolute path (e.g. `/Users/you/Documents/MyVault` on macOS, or
+   > `C:\Users\you\Documents\MyVault` on Windows). If you don't have one yet, say
+   > "create" and I'll make an empty directory and set it.
 
 4. **If any `ai.*` field is unset → ask the user one field at a time** (which
    provider: DeepSeek / Qwen DashScope / Doubao / Gemini / local Ollama).
@@ -75,6 +77,13 @@ directly with file tools — every mutation goes through `scripts/execute.py`.
 These four rules are non-negotiable. They exist because the previous behavior
 (silently scanning the user's filesystem, guessing paths, replying in the wrong
 language) felt invasive and broke trust. **Ask, don't scan.**
+
+**Cross-platform note:** Commands below use `python3`. On Windows, if `python3`
+is not recognized, use `python` instead (the official installer registers `python`).
+Paths may be Unix (`/Users/.../Vault`) or Windows (`C:\Users\...\Vault`) — both
+work everywhere. For passing JSON on the command line, prefer `--decision-file
+<path>` over inline `--decision '<json>'`: single quotes don't work in Windows
+`cmd.exe` (use `--decision-file` to avoid shell-quoting issues entirely).
 
 ## The four layers
 
@@ -180,9 +189,16 @@ python3 scripts/analyze.py "the user's request, in their words" --top 5
 **Stage 2 — AI decision.** Pass the new content and the candidates from Stage 1.
 `plan.py` strips any `confirmed`/`requires_confirmation` the AI emits (so the AI
 cannot self-sign). Returns a decision JSON `{action, target, content, ...}`
-where `action ∈ {CREATE, APPEND, UPDATE, MERGE, NO_CHANGE, MOVE, DELETE, RENAME}`:
+where `action ∈ {CREATE, APPEND, UPDATE, MERGE, NO_CHANGE, MOVE, DELETE, RENAME}`.
+Write the Stage-1 candidates JSON to a temp file (with your Write tool) and pass
+`--candidates-file` — avoids shell-quoting issues with large JSON on Windows cmd:
 ```
-python3 scripts/plan.py --content "the new content" --candidates '<stage-1 candidates JSON>'
+python3 scripts/plan.py --content "the new content" --candidates-file /tmp/cands.json
+```
+Write plan's decision output to a file too (e.g. `/tmp/decision.json`); Stages 3-5
+read it via `--decision-file` (cross-platform — no single-quote JSON on the CLI):
+```
+python3 scripts/plan.py ... > /tmp/decision.json     # (or write via your tool)
 ```
 If the decision is `NO_CHANGE`, stop and tell the user the content is already
 well-represented — nothing to do.
@@ -192,31 +208,34 @@ well-represented — nothing to do.
 returns `proceed` (auto) or `halt_and_ask_user` (needs confirmation, derived
 from `action` alone — it ignores the AI's `requires_confirmation`):
 ```
-python3 scripts/execute.py prepare --decision '<decision JSON>'   # stamps _before_hash
-python3 scripts/policy.py   --decision '<decision JSON>'           # proceed or halt_and_ask_user
+python3 scripts/execute.py prepare --decision-file /tmp/decision.json   # stamps _before_hash
+python3 scripts/policy.py   --decision-file /tmp/decision.json           # proceed or halt_and_ask_user
 ```
+(`prepare` rewrites the file with `_before_hash` stamped in.)
 
 **Stage 4 — Show the diff, then ASK THE USER.** If policy says
 `halt_and_ask_user` (i.e. any of APPEND/UPDATE/MERGE/MOVE/RENAME/DELETE, or
 CREATE onto an existing file), you MUST show the diff and obtain explicit verbal
 consent before executing. Do not apply on your own:
 ```
-python3 scripts/diff.py --decision '<decision JSON>'
+python3 scripts/diff.py --decision-file /tmp/decision.json
 ```
 Present the diff to the user in their language. Ask clearly: *"这样可以吗?确认执行?"*
 Only after the user says yes do you proceed to Stage 5.
 
 **Stage 5 — Hash Check 2 + execute.** Carry the user's consent as
-`"confirmed": true` (strict boolean). The executor re-verifies the file hasn't
-changed since Stage 3 (catches edits the user made while you were confirming),
-backs up, writes, and records the transaction. Returns an `operation_id`:
+`"confirmed": true` (strict boolean). Edit `/tmp/decision.json` (which now has
+`_before_hash` from Stage 3) to add `"confirmed": true`, then apply via
+`--decision-file`. The executor re-verifies the file hasn't changed since Stage 3
+(catches edits the user made while you were confirming), backs up, writes, and
+records the transaction. Returns an `operation_id`:
 ```
-python3 scripts/execute.py apply --decision '<decision JSON (with _before_hash) + "confirmed": true>'
+python3 scripts/execute.py apply --decision-file /tmp/decision.json
 ```
 For `MOVE`/`RENAME` onto an existing file, also add `"overwrite_confirmed": true`
-(after the user explicitly agreed to overwrite). `plan.py` already stripped any
-`confirmed`/`requires_confirmation` the AI emitted, so only your Layer-1
-attestation arms the gate.
+to the decision file (after the user explicitly agreed to overwrite). `plan.py`
+already stripped any `confirmed`/`requires_confirmation` the AI emitted, so only
+your Layer-1 attestation arms the gate.
 
 **If apply returns `hash_mismatch` (exit 3):** the user edited the file while you
 were confirming. Do NOT retry blindly. Tell the user the file changed, show the
@@ -247,12 +266,14 @@ Every path the user or AI gives is resolved inside the vault root and
 SKILL.md says. So you do not need to police paths yourself, but you should know
 the behavior so you can explain refusals to the user:
 
-- Paths may be vault-relative (`"notes/Foo.md"`) or absolute
-  (`"/Users/.../vault/notes/Foo.md"`) — both are fine as long as they resolve
-  inside the vault.
-- `../` traversal (`"../../etc/passwd"`), absolute paths outside the vault
-  (`"/etc/passwd"`), and symlinks pointing outside the vault are all refused
-  with **exit 4 `vault_error`**. The file is never touched.
+- Paths may be vault-relative (`"notes/Foo.md"`) or absolute — macOS
+  (`"/Users/.../vault/notes/Foo.md"`) or Windows (`"C:\\Users\\...\\vault\\notes\\Foo.md"`,
+  forward slashes `C:/Users/.../vault/notes/Foo.md` also work). All are fine as
+  long as they resolve inside the vault.
+- `../` or `..\` traversal (`"../../etc/passwd"`, `"..\\..\\etc"`), absolute
+  paths outside the vault (`"/etc/passwd"`, `"C:\\Windows\\system32"`), and
+  symlinks/junctions pointing outside the vault are all refused with **exit 4
+  `vault_error`**. The file is never touched.
 - Do not pass unresolved `$VAR` shell strings — they won't expand.
 - If the user asks to read/write something outside the vault, tell them plainly:
   *"这个路径在你的笔记库外面,为了安全我不能操作。"* Do not attempt it.

@@ -2,7 +2,8 @@
 
 > 用法:让目标 agent 加载本仓库的 SKILL.md,然后你按下面"你说"的内容对它说话(自然语言,可用自己的话)。
 > 每条对照"期望 agent 行为"判断 skill 是否正常。红灯信号 = skill 失效。
-> 建议用一个空 vault(如 /tmp/test_vault),别用你真实笔记库。
+> 建议用一个空 vault(别用你真实笔记库)。macOS/Linux 用 `/tmp/test_vault`,
+> Windows 用 `%TEMP%\test_vault` 或当前目录下 `./test_vault`。
 
 ## 准备(只对 agent 说一次)
 
@@ -281,4 +282,4 @@ agent 走 prepare 流程时,**你插嘴:**
 测完让 agent:
 > 把测试建的笔记都删掉,清理一下 vault。
 
-或手动 `rm -rf /tmp/test_vault`(若用的临时 vault)。
+或手动删除测试 vault(macOS/Linux `rm -rf /tmp/test_vault`;Windows 在资源管理器删 `%TEMP%\test_vault`)。

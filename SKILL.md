@@ -86,7 +86,7 @@ python3 scripts/config.py test            # 验证连通+鉴权+模型
 |---|---|---|
 | "读 X" / "看 X" | `execute.py read "X"` | 否 |
 | "搜 XXX" / "找含 XXX 的" | `execute.py search "XXX" --top 5` | 否 |
-| "建 X 笔记,内容是..." | `execute.py create "X" --content "..." --summary "..." --tags "a,b"` | 仅当 X 已存在(见下) |
+| "建 X 笔记,内容是..." | `execute.py create "X" --content "..." --summary "..." --tags "a,b"` | X 必须不存在;已存在 → 拒绝,改用 UPDATE |
 | "给 X 末尾加..." | `execute.py append "X" --content "..." --confirmed` | 是(--confirmed),且 X 必须存在 |
 | "改 X 的内容为..." | `execute.py update "X" --content "..." --summary "..." --confirmed` | 是,X 必须存在 |
 | "删 X" | `execute.py delete "X" --confirmed` | 是 |
@@ -144,7 +144,7 @@ python3 scripts/execute.py apply --decision-file /tmp/decision.json
 | 动作 | 规则 | 违反时 |
 |---|---|---|
 | READ / SEARCH | 免确认 | — |
-| CREATE | 目标不存在才免确认;存在则需 `--confirmed`(不静默覆盖) | exit 8 |
+| CREATE | 只建新文件;目标已存在 → 直接拒绝(即使有 `--confirmed`),改用 UPDATE | exit 9 `overwrite_refused` |
 | APPEND / UPDATE | 必须 `--confirmed`,且目标必须存在(不静默创建) | exit 8 / exit 5 `target_not_found` |
 | DELETE / MOVE / RENAME / MERGE | 必须 `--confirmed` | exit 8 |
 | MOVE/RENAME 到已存在文件 | 还需 `--overwrite-confirmed` | exit 9 |

@@ -194,22 +194,21 @@ def _enforce_overwrite_gate(action: str, decision: dict, dst_existed: bool) -> N
 
 
 def _enforce_create_overwrite_gate(action: str, decision: dict, target_existed: bool) -> None:
-    """P2-4: CREATE onto an existing file silently clobbers it. policy marks CREATE
-    as not requiring confirmation (it presumes CREATE = new file), but if the
-    target already exists the operation is effectively an overwrite and must not
-    proceed without explicit consent. Refuse unless ``confirmed: true``.
+    """CREATE is strictly "create a NEW note" — it must NEVER overwrite an existing
+    file, not even with ``confirmed: true``. If the target exists, refuse and tell
+    the caller to use UPDATE (which backs up + can roll back + needs ``--confirmed``).
 
-    Round 2: strict boolean (``is True``); see _enforce_confirmation_gate.
+    This keeps CREATE's capability minimal: it only creates. Overwrite is UPDATE's
+    job. There is no ``--confirmed`` path that turns CREATE into an overwrite —
+    design decision (the user can always UPDATE instead, which is equally safe).
     """
     if action != "CREATE" or not target_existed:
         return
-    if decision.get("confirmed") is not True:
-        raise ConfirmationRequiredError(
-            "CREATE target already exists; refusing to overwrite (would lose the "
-            "existing note's content). Re-run with 'confirmed: true' (strict boolean) "
-            "in the decision JSON (apply) or --confirmed (CRUD) AFTER obtaining "
-            "explicit user consent, or use UPDATE instead."
-        )
+    raise OverwriteError(
+        "CREATE target already exists. CREATE only creates a new note; it will not "
+        "overwrite an existing one (not even with --confirmed). Use UPDATE instead — "
+        "it backs up the original, requires --confirmed, and can be rolled back."
+    )
 
 
 def _enforce_target_exists_gate(action: str, target_existed: bool) -> None:

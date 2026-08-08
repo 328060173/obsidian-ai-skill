@@ -1,14 +1,295 @@
 # 🛡️ Obsidian AI Skill
 
-> **给你的 AI Agent(Claude Code / Cursor / Codex / 千问办公 / workBuddy / 百度搭子等)装上物理级安全缰绳。**
+> **Put physical-level safety reins on your AI Agent (Claude Code / Cursor / Codex / Qwen / workBuddy / Baidu Aide).**
 >
-> 让 AI 智能检索、整理、创建、修改和合并 Obsidian 知识库,同时防止误删、静默覆盖、路径越界与知识断链。
+> Let AI intelligently search, organize, create, edit, and merge your Obsidian knowledge base — while preventing accidental deletion, silent overwrites, path escapes, and broken links.
 
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-blue)](#)
 [![License](https://img.shields.io/badge/license-Apache--2.0%20%2F%20MIT-green)](#)
 [![Zero API Key](https://img.shields.io/badge/API%20Key-NOT%20REQUIRED-brightgreen)](#)
 
 ---
+
+# English
+
+## 🔥 Why this skill?
+
+A normal Agent can understand your request, but **understanding correctly ≠ executing safely.**
+
+When an Agent operates on a real Obsidian vault, one wrong path, one wrong overwrite, or one wrong delete can directly damage your knowledge base.
+
+Obsidian AI Skill follows one simple principle:
+
+> **The Agent thinks; Python enforces the safety baseline.**
+
+The Agent is free to understand intent, search notes, analyze content, and plan changes — but every filesystem mutation goes through a Python safety layer.
+
+---
+
+## 1. 🛑 Physical overwrite protection: high-risk ops force a diff
+
+AI may misjudge, but the executor never bypasses safety rules because of AI's judgment.
+
+For high-risk ops like `UPDATE` and `DELETE`, **the one-shot shortcut is removed** — they must go through:
+
+```text
+prepare  →  policy  →  diff  →  explicit user consent  →  apply
+```
+
+You see the actual change before anything is written. **No consent, no execution.**
+
+Also:
+- `CREATE` never silently overwrites an existing file (refused even with `--confirmed` — use UPDATE)
+- `UPDATE` / `APPEND` never silently create a missing file (target must exist)
+- `DELETE` requires confirmation
+- `MOVE` / `RENAME` onto an existing target needs an extra `--overwrite-confirmed`
+- The Agent cannot forge `confirmed` to bypass — it must be strict boolean `true`; strings/numbers/lists are all rejected
+
+---
+
+## 2. 🔒 Vault sandbox: the Agent can't roam your computer
+
+All file operations are confined to the vault root. The Python executor blocks:
+- `../` / `..\` path traversal
+- Access to files outside the vault (e.g. `/etc/passwd`, `C:\Windows`)
+- Symlinks / junctions pointing outside the vault
+- Any file operation when the vault isn't configured (no silent default path)
+
+```text
+Agent wants to touch a file
+      ↓
+Python Safety Layer (path check + action check)
+      ↓
+allow / refuse (exit 4 vault_error)
+```
+
+**Safety isn't the Agent "remembering rules" — it's enforced by code.** The Agent doesn't scan your computer to find the vault; if it doesn't know, it asks you.
+
+---
+
+## 3. 🔄 Transactional backup & safe rollback
+
+Every mutation gets a unique `operation_id`, recording `before_hash` → backup snapshot → `after_hash` → history.
+
+Made a mistake? Just say *"undo the last operation"*:
+
+```bash
+python3 scripts/rollback.py <operation_id>
+```
+
+The system has **drift detection**: if the file was edited again after the operation, a direct rollback would clobber new changes — so it refuses and asks, only using `--force` with explicit consent. Not a dumb Ctrl+Z — a state-checked safe rollback.
+
+> MOVE / RENAME / MERGE roll back precisely in reverse (including backlink reversal), leaving no orphan files.
+
+---
+
+## 4. 🔗 Obsidian knowledge-graph protection
+
+Obsidian's value isn't just Markdown files — it's the links between them.
+
+On `MOVE` / `RENAME` / `MERGE`, the executor rewrites `[[Wikilinks]]` across the vault to prevent broken links. YAML frontmatter (`created` / `updated` / `summary` / `tags` / `outline`) is maintained by the executor; `created` is preserved on update.
+
+---
+
+## 5. ⚡ No external AI API needed
+
+**This is the key difference from most "AI + Skill" setups.**
+
+You're already using Claude Code / Cursor / Codex / Qwen — **the host Agent IS the AI.** This skill needs no DeepSeek / OpenAI / Gemini / Qwen API key, and it doesn't call a second LLM to organize your notes (no token "nesting tax").
+
+```text
+user natural language
+   ↓
+host AI Agent (understand / search / analyze / decide)
+   ↓
+Python Safety Layer (validate + confirm + backup)
+   ↓
+Obsidian Vault
+```
+
+- No extra API key
+- No second LLM call
+- No extra AI service dependency
+
+---
+
+## 🧠 Core design philosophy
+
+**Agent is responsible for being smart:** understand natural language, search notes, read context, judge relevance, decide create/update/merge/move, generate content.
+
+**Python is responsible for being safe:** vault path isolation, traversal guard, action validation, CREATE/UPDATE semantic separation, confirmation gate, diff, backup, hash/drift detection, rollback, audit log.
+
+> **Prompt is a soft constraint; code is a hard constraint.** Let the Agent decide *what should be done*; let code decide *what may be done*.
+
+---
+
+## ⚙️ vs. a plain Obsidian skill
+
+| Capability | Plain file skill | Obsidian AI Skill |
+|---|---|---|
+| NL understanding / search / read-write / autonomous analysis | ✅ | ✅ |
+| Unified Python executor | ❌ | ✅ |
+| Vault sandbox isolation | depends on Agent | **code-enforced** |
+| CREATE no-overwrite | depends on Agent | **code-enforced** (never) |
+| UPDATE/APPEND target must exist | depends on Agent | **code-enforced** |
+| High-risk diff | usually none | **yes** |
+| User confirmation gate | depends on prompt | **code-enforced** |
+| Pre-write backup + operation ID + rollback | usually none | **yes** |
+| Drift detection | usually none | **yes** |
+| Wikilink backlink protection | maybe | **yes** |
+| External AI API | maybe needed | **not needed** |
+
+---
+
+## 🚀 Minimal workflow
+
+Just tell the Agent naturally:
+
+> "Tidy up today's meeting notes and merge them into the project notes."
+
+```text
+search candidates → read → analyze & plan
+      ↓
+Python validation (prepare + policy)
+      ↓
+generate diff → show user → "confirm?"
+      ↓
+user confirms → safe execution → return operation_id
+```
+
+No complex file commands to learn.
+
+---
+
+## 📦 Core commands
+
+| Script | Purpose |
+|---|---|
+| `config.py` | Config & vault check (`show` / `set vault_path`) |
+| `execute.py` | read / search / create / edit / move / delete / merge + `prepare` / `apply` |
+| `policy.py` | Safety verdict (which actions need confirmation) |
+| `diff.py` | Change preview (never writes) |
+| `rollback.py` | Safe rollback (with drift detection) |
+| `backup.py` / `history.py` | Snapshots / operation log |
+
+**All writes go through the executor.** The Agent never touches vault files directly.
+
+---
+
+## 🛡️ Four safety principles
+
+1. **Don't guess** — if you don't know where the vault is, ask the user; never scan their computer.
+2. **Don't bypass** — the Agent can't skip the Python executor to mutate the vault.
+3. **No silent overwrite** — an existing file won't be silently overwritten by CREATE; a missing file won't be silently created by UPDATE/APPEND.
+4. **No high-risk mutation without consent** — DELETE/UPDATE force diff → user consent → apply.
+
+---
+
+## 🌍 Cross-platform
+
+macOS / Windows / Linux. Vault path examples:
+
+```
+macOS:   /Users/username/Documents/MyVault
+Windows: C:\Users\username\Documents\MyVault
+Linux:   /home/username/Documents/MyVault
+```
+
+On Windows, if `python3` isn't recognized, use `python`. Pass JSON via `--decision-file` (avoids cmd single-quote issues).
+
+---
+
+## 📥 Install & configure
+
+**Requirements:** Python 3.10+ (stdlib only, no `pip install`). PyYAML optional (faster YAML if present; built-in fallback otherwise).
+
+**Configure (one field):**
+```bash
+python3 scripts/config.py set vault_path "$HOME/Documents/MyVault"
+python3 scripts/config.py show            # confirm Vault configured: YES
+```
+
+`config.json` schema:
+
+| Key | Purpose |
+|---|---|
+| `vault_path` | Absolute path to your vault root. |
+
+(The legacy `ai.*` fields are deprecated — the host agent brings its own AI. Kept only for backward compat.)
+
+Env override: `OBSIDIAN_AI_SKILL_VAULT_PATH` wins over config.json.
+
+---
+
+## 🔧 Quickstart
+
+```bash
+# read / search (no confirmation)
+python3 scripts/execute.py search "kernel scheduling"
+python3 scripts/execute.py create "notes/Ideas.md" --content "A new idea." --summary "ideas"
+python3 scripts/execute.py read   "notes/Ideas.md"
+
+# append / move / rename / merge (need --confirmed, rollback-able)
+python3 scripts/execute.py append "notes/Ideas.md" --content "more" --confirmed
+python3 scripts/execute.py move   "notes/Ideas.md" "archive/Ideas.md" --confirmed
+python3 scripts/execute.py merge  "notes/Old.md" "notes/New.md" --confirmed
+
+# DELETE / UPDATE have no one-shot shortcut — go two-stage (forced diff lets user stop):
+echo '{"action":"DELETE","target":"notes/x.md"}' > /tmp/dec.json
+python3 scripts/execute.py prepare --decision-file /tmp/dec.json
+python3 scripts/policy.py          --decision-file /tmp/dec.json   # halt_and_ask_user
+python3 scripts/diff.py            --decision-file /tmp/dec.json   # show user
+# after user consents, add "confirmed": true and apply:
+python3 scripts/execute.py apply    --decision-file /tmp/dec.json
+```
+
+**Rollback:**
+```bash
+python3 scripts/rollback.py op_20260807_231637_7a4e71          # refuses on drift
+python3 scripts/rollback.py op_20260807_231637_7a4e71 --force   # override (explicit consent)
+```
+
+Runtime artifacts live in `<vault>/.obsidian-ai/`: `backups/<op_id>/` (snapshots) + `history/<op_id>.json` (log).
+
+---
+
+## 🎯 Who is it for?
+
+If you: use Obsidian long-term, have many Markdown notes, use Claude Code / Cursor / Codex / Qwen, want AI to help organize your knowledge base, but don't want AI to have "随意改文件" access — **this skill is for you.**
+
+> **Keep the AI smart; keep file operations restrained.**
+
+---
+
+## ⭐ Architecture
+
+```text
+                AI Agent
+          ┌─────────────────┐
+          │ understand / search / analyze / decide │
+          └────────┬────────┘
+                   ↓
+          ┌─────────────────┐
+          │ Python Safety Layer │
+          │ path isolation / policy / diff │
+          │ backup / hash / rollback │
+          └────────┬────────┘
+                   ↓
+             Obsidian Vault
+```
+
+> **Let the Agent decide what should be done; let code decide what may be done.**
+
+See [SKILL.md](SKILL.md) (agent behavior rules) and [AUDIT_REPORT.md](AUDIT_REPORT.md) (seven audit rounds).
+
+---
+---
+
+# 中文
+
+> **给你的 AI Agent(Claude Code / Cursor / Codex / 千问办公 / workBuddy / 百度搭子等)装上物理级安全缰绳。**
+>
+> 让 AI 智能检索、整理、创建、修改和合并 Obsidian 知识库,同时防止误删、静默覆盖、路径越界与知识断链。
 
 ## 🔥 为什么需要这个 Skill?
 
@@ -111,7 +392,7 @@ Obsidian Vault
 
 ---
 
-# 🧠 核心设计理念
+## 🧠 核心设计理念
 
 **Agent 负责"聪明":** 理解自然语言、搜索相关笔记、阅读上下文、判断哪些笔记相关、决定创建/更新/合并/移动、生成修改内容。
 
@@ -121,7 +402,7 @@ Obsidian Vault
 
 ---
 
-# ⚙️ 与普通 Obsidian Skill 的区别
+## ⚙️ 与普通 Obsidian Skill 的区别
 
 | 能力 | 普通文件型 Skill | Obsidian AI Skill |
 |---|---|---|
@@ -139,7 +420,7 @@ Obsidian Vault
 
 ---
 
-# 🚀 极简工作流
+## 🚀 极简工作流
 
 用户只需自然地告诉 Agent:
 
@@ -159,7 +440,7 @@ Python 校验(prepare + policy)
 
 ---
 
-# 📦 核心命令
+## 📦 核心命令
 
 | 脚本 | 作用 |
 |---|---|
@@ -174,7 +455,7 @@ Python 校验(prepare + policy)
 
 ---
 
-# 🛡️ 安全四原则
+## 🛡️ 安全四原则
 
 1. **不猜** — 不知道 Vault 在哪就问用户;不扫描用户电脑找 vault。
 2. **不绕** — Agent 不能绕过 Python 执行层直接改 Vault。
@@ -183,7 +464,7 @@ Python 校验(prepare + policy)
 
 ---
 
-# 🌍 跨平台
+## 🌍 跨平台
 
 支持 macOS / Windows / Linux。Vault 用对应平台绝对路径:
 
@@ -197,7 +478,7 @@ Windows 下若 `python3` 不可用,改用 `python`。命令行传 JSON 用 `--de
 
 ---
 
-# 📥 安装与配置
+## 📥 安装与配置
 
 **Requirements:** Python 3.10+(纯标准库,无需 `pip install`)。PyYAML 可选(有则更健壮,无则用内置解析器)。
 
@@ -219,7 +500,7 @@ Env override:`OBSIDIAN_AI_SKILL_VAULT_PATH` 胜过 config.json。
 
 ---
 
-# 🔧 Quickstart
+## 🔧 Quickstart
 
 ```bash
 # 基础读写搜索(免确认)
@@ -251,7 +532,7 @@ python3 scripts/rollback.py op_20260807_231637_7a4e71 --force   # 强制(需用�
 
 ---
 
-# 🎯 适合谁?
+## 🎯 适合谁?
 
 如果你:长期用 Obsidian、有大量 Markdown 笔记、用 Claude Code / Cursor / Codex 等 Agent、希望 AI 帮整理知识库、又不希望 AI 直接拥有"随便改文件"的权限——**这个 Skill 就是为你准备的。**
 

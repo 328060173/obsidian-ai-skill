@@ -574,7 +574,7 @@ Everything beyond that base — the safety architecture, the policy/executor pip
 the hash-guarded transaction system with backup & rollback, the code-layer
 confirmation gate, and the multi-round audit hardening — is original to this project.
 
-## Author
+## Author (作者)
 
 **xpd** · speeddong@outlook.com
 
@@ -584,6 +584,7 @@ as required). See [LICENSE](LICENSE) for the full notices.
 ## Buy the author a coffee ☕ 请作者喝杯咖啡
 
 If this skill saved you time, a coffee is very welcome — WeChat pay:
+
 如果这个 skill 帮到了你,一杯咖啡是对作者最好的鼓励 —— 微信收款:
 
 ![WeChat pay](https://costx.ouu365.com/web-official/wei_chat_pay.jpg)
@@ -591,20 +592,25 @@ If this skill saved you time, a coffee is very welcome — WeChat pay:
 ## Another project by the author · 作者的另一个项目
 
 If browser-tab hoarding is your problem too, try **Tab Master (浏览器标签大师)** —
-如果你也被"标签页囤积症"困扰,试试作者的浏览器扩展 **Tab Master(浏览器标签大师)** ——
 
 - **Tab backup** — archive all open tabs in one click; survive reinstall / new machine
-  **标签备份** —— 一键存档当前所有标签,换机重装不丢
 - **Auto backup** — background session saving; recover even after a crash or power loss
-  **自动备份** —— 后台默默监听,崩溃断电也能找回上次的会话
 - **One-click "call it a day"** — collapse & save all tabs, resume tomorrow
-  **一键下班** —— 收工时一键收起/保存全部标签,明天接着干
 - Four views (tile / list / icon / tree), smart sort & grouping
-  平铺 / 列表 / 图标 / 树形四种视图,智能排序分组
 - State-aware (playing / muted / unsaved form), custom marks, focus mode, bulk ops
-  状态感知(播放中/静音/未保存表单)、自定义标记、聚焦模式、批量操作
 - Bilingual (中/EN), Mac & Windows
-  中英双语,支持 Mac / Windows
 
-🌐 Official site 官网: <https://www.ouu365.com> · 在 Chrome / Edge 扩展商店搜「浏览器标签大师」即可安装。
+🌐 Official site: <https://www.ouu365.com> · search「浏览器标签大师」on the Chrome / Edge extension store.
+
+如果你也被"标签页囤积症"困扰,试试作者的浏览器扩展 **Tab Master(浏览器标签大师)** ——
+
+- **标签备份** —— 一键存档当前所有标签,换机重装不丢
+- **自动备份** —— 后台默默监听,崩溃断电也能找回上次的会话
+- **一键下班** —— 收工时一键收起/保存全部标签,明天接着干
+- 平铺 / 列表 / 图标 / 树形四种视图,智能排序分组
+- 状态感知(播放中/静音/未保存表单)、自定义标记、聚焦模式、批量操作
+- 中英双语,支持 Mac / Windows
+
+🌐 官网: <https://www.ouu365.com> · 在 Chrome / Edge 扩展商店搜「浏览器标签大师」即可安装。
+
 

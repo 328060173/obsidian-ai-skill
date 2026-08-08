@@ -691,8 +691,18 @@ def main(argv: list[str] | None = None) -> int:
                    needs_confirmed: bool = False, confirmed_help: str = ""):
         sp = sub.add_parser(name, help=help_)
         sp.add_argument("target")
-        sp.add_argument("--content", default="")
-        sp.add_argument("--content-file", default=None)
+        sp.add_argument(
+            "--content", default="",
+            help="note body. Inline form decodes \\n \\t \\r \\\\ to real chars "
+                 "(shell quotes leave \\n literal, so this makes 'a\\nb' produce a "
+                 "real newline). Do NOT use for notes with a literal backslash-n "
+                 "(e.g. code block r'\\n') — use --content-file instead.",
+        )
+        sp.add_argument(
+            "--content-file", default=None,
+            help="read body from a file; byte-exact, no escape decoding. "
+                 "Preferred for multiline/code/tables.",
+        )
         sp.add_argument("--summary", default="")
         sp.add_argument("--change-summary", default="")
         sp.add_argument("--tags", default="")

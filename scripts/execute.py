@@ -25,8 +25,9 @@ import argparse
 import json
 import re
 import sys
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Iterable, List, Tuple
+from typing import Any
 
 import backup
 import config_store
@@ -34,7 +35,14 @@ import frontmatter as fm
 import history
 import policy
 import vault
-from util import decode_escapes, ensure_dir, gen_operation_id, read_text_preserve, sha256_file, write_text_preserve
+from util import (
+    decode_escapes,
+    ensure_dir,
+    gen_operation_id,
+    read_text_preserve,
+    sha256_file,
+    write_text_preserve,
+)
 
 # --------------------------------------------------------------------------- #
 # Backlink helpers (Obsidian [[wikilinks]])
@@ -58,7 +66,7 @@ def iter_vault_notes() -> Iterable[Path]:
     return out
 
 
-def find_backlink_files(name: str) -> List[Path]:
+def find_backlink_files(name: str) -> list[Path]:
     """Return vault notes whose body references ``[[name]]`` (basename alias)."""
     hits = []
     target = name.strip()
@@ -74,9 +82,9 @@ def find_backlink_files(name: str) -> List[Path]:
     return hits
 
 
-def rewrite_backlinks(files: Iterable[Path], old_name: str, new_name: str) -> List[Path]:
+def rewrite_backlinks(files: Iterable[Path], old_name: str, new_name: str) -> list[Path]:
     """Rewrite ``[[old]]``→``[[new]]`` (incl. ``#``/``|`` suffixes) in the given files."""
-    changed: List[Path] = []
+    changed: list[Path] = []
     old, new = old_name.strip(), new_name.strip()
     if old == new:
         return changed
@@ -86,7 +94,7 @@ def rewrite_backlinks(files: Iterable[Path], old_name: str, new_name: str) -> Li
         except Exception:
             continue
 
-        def _sub(m: "re.Match") -> str:
+        def _sub(m: re.Match) -> str:
             if m.group(1).strip() == old:
                 return f"[[{new}{m.group(2) or ''}]]"
             return m.group(0)
@@ -192,17 +200,17 @@ def _enforce_create_overwrite_gate(action: str, decision: dict, target_existed: 
         )
 
 
-def _hash_or_none(p: Path) -> "str | None":
+def _hash_or_none(p: Path) -> str | None:
     return sha256_file(p) if p.exists() else None
 
 
-def _snapshot_hashes(targets: List[Path]) -> List["str | None"]:
+def _snapshot_hashes(targets: list[Path]) -> list[str | None]:
     return [_hash_or_none(p) for p in targets]
 
 
-def _verify_hashes(targets: List[Path], before: List["str | None"]) -> None:
+def _verify_hashes(targets: list[Path], before: list[str | None]) -> None:
     """Hash Check 2. Raise HashMismatchError if any target drifted since Check 1."""
-    for p, h0 in zip(targets, before):
+    for p, h0 in zip(targets, before, strict=True):
         now = _hash_or_none(p)
         if now != h0:
             raise HashMismatchError(
@@ -253,7 +261,7 @@ def _write_append(target: Path, content: str) -> str:
 ACTIONS = {"CREATE", "APPEND", "UPDATE", "MERGE", "NO_CHANGE", "MOVE", "DELETE", "RENAME"}
 
 
-def _resolve_targets(decision: dict) -> "tuple[list[Path], list[Path], str | None, str | None, bool]":
+def _resolve_targets(decision: dict) -> tuple[list[Path], list[Path], str | None, str | None, bool]:
     """Resolve the full target set (primary + backlink files) and stamp absolute paths
     back into the decision for later mutation. Returns (targets, backlink_files,
     old_name, new_name, dst_existed).
@@ -265,8 +273,8 @@ def _resolve_targets(decision: dict) -> "tuple[list[Path], list[Path], str | Non
     """
     action = (decision.get("action") or "").upper()
     primary = decision.get("target") or decision.get("path")
-    targets: List[Path] = []
-    backlink_files: List[Path] = []
+    targets: list[Path] = []
+    backlink_files: list[Path] = []
     old_name = new_name = None
     dst_existed = False
 
@@ -435,12 +443,12 @@ def apply_decision(decision: dict) -> dict:
 def _history_record(
     action: str,
     decision: dict,
-    targets: List[Path],
-    backlink_files: List[Path],
-    before_hashes: List["str | None"],
+    targets: list[Path],
+    backlink_files: list[Path],
+    before_hashes: list[str | None],
     dst_existed: bool,
-    old_name: "str | None",
-    new_name: "str | None",
+    old_name: str | None,
+    new_name: str | None,
 ) -> dict:
     """Build the post-op history record. For MOVE/RENAME, ``target_files`` is the
     destination + backlinks (where the data lives after the move), and ``extra``
@@ -486,11 +494,11 @@ def _history_record(
 def _mutate(
     action: str,
     decision: dict,
-    targets: List[Path],
-    backlink_files: List[Path],
-    old_name: "str | None",
-    new_name: "str | None",
-) -> List["str | None"]:
+    targets: list[Path],
+    backlink_files: list[Path],
+    old_name: str | None,
+    new_name: str | None,
+) -> list[str | None]:
     meta = decision
     content = decision.get("content") or decision.get("patch") or ""
 
@@ -509,10 +517,15 @@ def _mutate(
         dst = Path(decision["_dst"])
         ensure_dir(dst.parent)
         src.rename(dst)
+        # P3-10: if the renamed note referenced itself (``[[old_name]]`` in its own
+        # body), it appears in backlink_files under the now-stale src path. Rewrite
+        # that entry to dst (where the content now lives) so the self-reference is
+        # updated like any other backlink instead of silently skipped.
+        bl_files = [dst if p == src else p for p in backlink_files]
         # rewrite backlinks in the affected files (now under old basename → new)
-        rewrite_backlinks(backlink_files, old_name, new_name)
+        rewrite_backlinks(bl_files, old_name, new_name)
         after = [sha256_file(dst) if dst.exists() else None]
-        after += [_hash_or_none(p) for p in backlink_files]
+        after += [_hash_or_none(p) for p in bl_files]
         return after
     if action == "MERGE":
         absorbed = Path(decision["_absorbed"])
@@ -560,12 +573,12 @@ def cmd_read(path: str) -> str:
     return read_text_preserve(p)
 
 
-def cmd_search(query: str, top: int = 10, content_only: bool = False) -> List[dict]:
+def cmd_search(query: str, top: int = 10, content_only: bool = False) -> list[dict]:
     root = vault.vault_root()
     if not root.exists():
         return []
     q = query.lower()
-    results: List[dict] = []
+    results: list[dict] = []
     for p in iter_vault_notes():
         rel = vault.relative_to_vault(p)
         score = 0
@@ -662,7 +675,7 @@ def _build_decision_from_args(args) -> dict:
     return d
 
 
-def main(argv: "list[str] | None" = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="execute.py", description="Obsidian vault executor")
     sub = parser.add_subparsers(dest="cmd", required=True)
 

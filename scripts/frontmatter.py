@@ -42,7 +42,7 @@ class FrontmatterError(Exception):
 # --------------------------------------------------------------------------- #
 # Parsing
 # --------------------------------------------------------------------------- #
-def split_frontmatter(text: str) -> "tuple[dict, str]":
+def split_frontmatter(text: str) -> tuple[dict, str]:
     """Split a note into (frontmatter_dict, body).
 
     If no frontmatter is present, returns ``({}, text)``.
@@ -67,7 +67,7 @@ def split_frontmatter(text: str) -> "tuple[dict, str]":
 
 def _stdlib_parse(raw: str) -> dict:
     """Minimal parser for the fixed schema: scalars and ``- item`` lists."""
-    data: "dict[str, Any]" = {}
+    data: dict[str, Any] = {}
     current_key = None
     for line in raw.splitlines():
         if not line.strip() or line.strip().startswith("#"):
@@ -151,10 +151,10 @@ def build_frontmatter(
     *,
     summary: str = "",
     change_summary: str = "",
-    tags: "list[str] | None" = None,
-    outline: "list[str] | None" = None,
-    created: "str | None" = None,
-    updated: "str | None" = None,
+    tags: list[str] | None = None,
+    outline: list[str] | None = None,
+    created: str | None = None,
+    updated: str | None = None,
 ) -> dict:
     """Build a schema-conformant frontmatter dict."""
     return {
@@ -188,4 +188,8 @@ def ensure_frontmatter(text: str, fm: dict) -> str:
             merged[k] = fm[k]
     if not fm.get("updated"):
         merged["updated"] = today()
-    return serialize_frontmatter(merged) + body.lstrip("\n")
+    # P3-6: do NOT lstrip the body — that stripped intentional leading blank lines the
+    # user placed after the frontmatter. ``serialize_frontmatter`` ends with a single
+    # trailing newline, so the frontmatter/body separation is already exactly one
+    # newline; any further newlines belong to the user's content.
+    return serialize_frontmatter(merged) + body

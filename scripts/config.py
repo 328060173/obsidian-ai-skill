@@ -25,7 +25,6 @@ import argparse
 import json
 import os
 import sys
-from typing import List
 
 # allow running as a script from scripts/ dir
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -122,7 +121,7 @@ def cmd_test(_args) -> int:
               file=sys.stderr)
         return 7
     ai = config_store.get_ai_config()
-    print(f"Testing AI provider:")
+    print("Testing AI provider:")
     print(f"  base_url = {ai['base_url']}")
     print(f"  model    = {ai['model']}")
     print(f"  api_key  = {config_store.mask(ai['api_key'])}")
@@ -198,7 +197,7 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def main(argv: "List[str] | None" = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     return args.func(args)

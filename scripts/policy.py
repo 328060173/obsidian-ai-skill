@@ -22,14 +22,12 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any
-
 
 # --------------------------------------------------------------------------- #
 # Rule matrix — hardcoded, single source of truth
 # --------------------------------------------------------------------------- #
 # action -> (requires_confirmation, high_risk, reason)
-RULES: "dict[str, tuple[bool, bool, str]]" = {
+RULES: dict[str, tuple[bool, bool, str]] = {
     "READ":    (False, False, "Read-only operation; auto-execute."),
     "SEARCH":  (False, False, "Search is read-only; auto-execute."),
     "CREATE":  (False, False, "Creating a new note does not overwrite existing data; "
@@ -106,7 +104,7 @@ def _load_decision(args) -> dict:
     return json.loads(sys.stdin.read())
 
 
-def main(argv: "list[str] | None" = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="policy.py", description="Permission/safety gate")
     parser.add_argument("--decision-file", default=None)
     parser.add_argument("--decision", default=None, help="inline decision JSON")

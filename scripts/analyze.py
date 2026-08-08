@@ -22,7 +22,6 @@ import argparse
 import json
 import os
 import sys
-from pathlib import Path
 
 # allow running as a script from scripts/ dir
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -36,7 +35,7 @@ from util import read_text_preserve  # noqa: E402
 
 def gather_candidates(search_queries: list, top: int) -> list:
     """Run every search query, merge results, dedupe by path, keep Top N with bodies."""
-    scored: "dict[str, dict]" = {}
+    scored: dict[str, dict] = {}
     for q in search_queries:
         if not q:
             continue
@@ -57,7 +56,7 @@ def gather_candidates(search_queries: list, top: int) -> list:
     return out
 
 
-def main(argv: "list[str] | None" = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="analyze.py", description="Stage 1: analyze + retrieve")
     parser.add_argument("user_input")
     parser.add_argument("--top", type=int, default=5, help="max candidate notes")

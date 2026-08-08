@@ -1,4 +1,4 @@
-"""AI Provider base class — Layer 2 (pure computation, NO filesystem).
+"""AI Provider base class — Layer 2 (pure computation, never touches the vault).
 
 Every concrete provider implements ``_chat_json(messages)`` (an OpenAI-compatible
 chat-completions call returning a parsed JSON object). The base class supplies the two
@@ -9,14 +9,15 @@ public methods the skill uses:
 
 Both methods validate the model's output against a JSON schema and raise
 ``AIOutputError`` on violation. **This module never imports os/open/pathlib/shutil** —
-the AI layer is forbidden from touching the filesystem. It reads only env vars for
-credentials (which the concrete subclasses do).
+the AI layer is forbidden from touching the vault (no note read/write). The concrete
+provider (``openai_compatible.py``) reads only the config triple (base_url/model/
+api_key) from :mod:`config_store` — config I/O, not vault I/O.
 """
 
 from __future__ import annotations
 
 import json
-from typing import Any, List
+from typing import Any
 
 # Allowed actions (kept in sync with execute.ACTIONS and policy.RULES).
 ACTIONS = {"CREATE", "APPEND", "UPDATE", "MERGE", "NO_CHANGE", "MOVE", "DELETE", "RENAME"}
@@ -71,7 +72,7 @@ class AIProvider:
 
     name = "base"
 
-    def _chat_json(self, messages: List[dict], schema_hint: str = "") -> dict:
+    def _chat_json(self, messages: list[dict], schema_hint: str = "") -> dict:
         raise NotImplementedError
 
     # ---- public API ---- #
@@ -84,7 +85,7 @@ class AIProvider:
         _validate_analyze(data)
         return data
 
-    def plan(self, content: str, candidates: List[dict]) -> dict:
+    def plan(self, content: str, candidates: list[dict]) -> dict:
         cand_blob = json.dumps(candidates, ensure_ascii=False, indent=2)
         messages = [
             {"role": "system", "content": PLAN_SYSTEM},
@@ -138,5 +139,9 @@ def _validate_plan(data: Any) -> None:
     # model emits them they are untrusted self-signatures that would bypass the
     # confirmation gate. Removing them here is the choke point: every AI decision
     # flows through plan.py, so the AI can never arm a high-risk action on its own.
-    for k in ("confirmed", "overwrite_confirmed", "requires_confirmation"):
+    # P3-9 (round 6): case-insensitive — also catch disguised variants like
+    # ``Confirmed`` / ``CONFIRMED`` so defense-in-depth does not rely solely on
+    # execute.py's gate matching the exact lowercase key.
+    _ATTESTATION_KEYS = {"confirmed", "overwrite_confirmed", "requires_confirmation"}
+    for k in [k for k in list(data.keys()) if k.lower() in _ATTESTATION_KEYS]:
         data.pop(k, None)

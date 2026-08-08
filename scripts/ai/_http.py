@@ -15,16 +15,15 @@ so requests succeed in those environments without disabling verification.
 from __future__ import annotations
 
 import json
-import os
 import ssl
 import urllib.error
 import urllib.request
-from typing import Any, Dict, List
+from typing import Any
 
 from .base import AIError, AIOutputError
 
 
-def _build_ssl_context() -> "ssl.SSLContext":
+def _build_ssl_context() -> ssl.SSLContext:
     """Build an SSL context that trusts the system keychain + certifi.
 
     Verification stays ON. Falls back to the stdlib default if both load steps
@@ -51,8 +50,8 @@ def openai_chat_json(
     base_url: str,
     api_key: str,
     model: str,
-    messages: List[dict],
-    extra_headers: "Dict[str, str] | None" = None,
+    messages: list[dict],
+    extra_headers: dict[str, str] | None = None,
     timeout: float = 60.0,
 ) -> dict:
     """Call an OpenAI-compatible chat-completions endpoint and return parsed JSON.
@@ -63,7 +62,7 @@ def openai_chat_json(
     if not api_key:
         raise AIError(f"No API key configured for {base_url}.")
 
-    payload: Dict[str, Any] = {
+    payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
         "response_format": {"type": "json_object"},
@@ -95,8 +94,8 @@ def openai_chat_json(
     # OpenAI shape: choices[0].message.content
     try:
         content = resp_json["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, TypeError):
-        raise AIError(f"Unexpected response shape from {base_url}: {raw[:300]}")
+    except (KeyError, IndexError, TypeError) as e:
+        raise AIError(f"Unexpected response shape from {base_url}: {raw[:300]}") from e
 
     if isinstance(content, dict):
         return content  # some providers return parsed JSON directly
@@ -112,7 +111,3 @@ def openai_chat_json(
     if not isinstance(parsed, dict):
         raise AIOutputError("Model JSON is not an object.")
     return parsed
-
-
-def env_or(name: str, default: str) -> str:
-    return os.environ.get(name) or default

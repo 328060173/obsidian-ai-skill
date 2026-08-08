@@ -54,7 +54,7 @@ def render_diff(target: str, proposed: str) -> str:
     )
 
 
-def main(argv: "list[str] | None" = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="diff.py", description="Show a proposed change as a diff")
     parser.add_argument("target", nargs="?", default=None)
     parser.add_argument("--content", default=None)

@@ -16,10 +16,10 @@ the vault has drifted since the op and rollback is refused unless ``--force`` is
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import sys
 from pathlib import Path
-from typing import List
 
 import backup
 import history
@@ -64,7 +64,7 @@ def _rollback_move_rename(rec: dict, op_id: str, force: bool) -> dict:
     targets = rec.get("target_files", [])
     after_hashes = rec.get("after_hash", [])
     drifted = []
-    for t, ah in zip(targets, after_hashes):
+    for t, ah in zip(targets, after_hashes, strict=True):
         p = Path(t)
         now = sha256_file(p) if p.exists() else None
         if now != ah:
@@ -119,13 +119,12 @@ def rollback(op_id: str, force: bool = False) -> dict:
     if action in ("MOVE", "RENAME"):
         return _rollback_move_rename(rec, op_id, force)
 
-    targets: List[str] = rec.get("target_files", [])
+    targets: list[str] = rec.get("target_files", [])
     after_hashes = rec.get("after_hash", [])
-    before_hashes = rec.get("before_hash", [])
 
     # Drift check: each target's current hash should match after_hash.
     drifted = []
-    for t, ah in zip(targets, after_hashes):
+    for t, ah in zip(targets, after_hashes, strict=True):
         p = Path(t)
         now = sha256_file(p) if p.exists() else None
         if now != ah:
@@ -165,11 +164,10 @@ def rollback(op_id: str, force: bool = False) -> dict:
 
 
 def json_dumps(obj) -> str:
-    import json
     return json.dumps(obj, ensure_ascii=False)
 
 
-def main(argv: "list[str] | None" = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="rollback.py", description="Roll back an operation")
     parser.add_argument("operation_id")
     parser.add_argument("--force", action="store_true", help="restore even if the vault drifted")

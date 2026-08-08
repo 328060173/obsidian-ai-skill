@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Iterable, List
 
 import vault
 from util import ensure_dir, sha256_file
@@ -28,7 +28,7 @@ def snapshot(op_id: str, target_files: Iterable[Path]) -> Path:
     Returns the backup directory.
     """
     bdir = ensure_dir(backup_root_for(op_id))
-    entries: List[dict] = []
+    entries: list[dict] = []
     for fpath in target_files:
         fpath = Path(fpath).resolve(strict=False)
         rel = vault.relative_to_vault(fpath)
@@ -60,14 +60,14 @@ def load_meta(op_id: str) -> dict:
     return json.loads(meta_path.read_text())
 
 
-def restore(op_id: str) -> List[dict]:
+def restore(op_id: str) -> list[dict]:
     """Restore all files from a backup snapshot. Returns the meta entries restored.
 
     For entries with ``existed: false`` (CREATE), the current file is deleted if present.
     """
     meta = load_meta(op_id)
     bdir = backup_root_for(op_id)
-    restored: List[dict] = []
+    restored: list[dict] = []
     for entry in meta["entries"]:
         rel = entry["rel"]
         dest = vault.vault_root() / rel

@@ -1,0 +1,34 @@
+# Ruff configuration for obsidian-ai-skill.
+# Stdlib-only project (Python 3.10+); rules tuned to flag real issues without
+# churning the existing style (line length, type-hint strings, noqa markers).
+
+target-version = "py310"
+line-length = 100
+extend-exclude = [
+    ".obsidian-ai",
+    "config.json",
+]
+
+[lint]
+# Default selection plus a few targeted rule groups.
+select = [
+    "E",    # pycodestyle errors
+    "F",    # pyflakes (unused imports, undefined names, redefinitions)
+    "W",    # pycodestyle warnings
+    "I",    # isort (import ordering)
+    "UP",   # pyupgrade (modernize syntax where safe)
+    "B",    # flake8-bugbear (likely bugs)
+]
+ignore = [
+    "E501",   # line length handled by formatter; flagging long lines churns diffs
+    "E402",   # module-level import not at top — scripts insert sys.path first (by design)
+    "B008",   # function call in default argument — argparse set_defaults pattern is fine
+    "UP007",  # `Optional[X]` vs `X | None` — code uses PEP 604 strings deliberately
+    "UP045",  # same — `X | None` style
+]
+
+[lint.per-file-ignores]
+# Scripts that manipulate sys.path before local imports intentionally.
+"scripts/*.py" = ["E402"]
+# Test-friendly leniency if tests are added later.
+"tests/*" = ["B011", "S101"]

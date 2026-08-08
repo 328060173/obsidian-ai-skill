@@ -69,11 +69,11 @@ def resolve(rel_or_abs: Union[str, Path]) -> Path:
     root = vault_root()
     try:
         p.relative_to(root)
-    except ValueError:
+    except ValueError as e:
         raise VaultError(
             f"Path '{rel_or_abs}' resolves outside the vault root '{root}'. "
             f"Refusing to operate outside the vault."
-        )
+        ) from e
     return p
 
 
@@ -83,8 +83,8 @@ def relative_to_vault(abs_path: Union[str, Path]) -> str:
     root = vault_root()
     try:
         rel = p.relative_to(root)
-    except ValueError:
-        raise VaultError(f"Path '{abs_path}' is not inside the vault root '{root}'.")
+    except ValueError as e:
+        raise VaultError(f"Path '{abs_path}' is not inside the vault root '{root}'.") from e
     return rel.as_posix()
 
 

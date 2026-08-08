@@ -14,11 +14,10 @@ exactly one provider; selection is "configured or not", not "which vendor".
 
 from __future__ import annotations
 
-from typing import List
+import config_store
 
 from ._http import openai_chat_json
 from .base import AIProvider
-import config_store
 
 
 class OpenAICompatibleProvider(AIProvider):
@@ -38,7 +37,7 @@ class OpenAICompatibleProvider(AIProvider):
         self.model = cfg["model"]
         self.api_key = cfg["api_key"]
 
-    def _chat_json(self, messages: List[dict], schema_hint: str = "") -> dict:
+    def _chat_json(self, messages: list[dict], schema_hint: str = "") -> dict:
         return openai_chat_json(
             base_url=self.base_url,
             api_key=self.api_key,

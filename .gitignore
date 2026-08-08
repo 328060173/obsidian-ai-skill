@@ -7,6 +7,25 @@ config.json
 # Python 字节码缓存
 __pycache__/
 *.pyc
+*.pyo
+
+# 测试/静态检查缓存
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# 打包产物
+*.egg-info/
+build/
+dist/
+
+# 编辑器/IDE
+.idea/
+.vscode/
+
+# Claude Code 本地配置
+.claude/
 
 # macOS
 .DS_Store
+

@@ -6,7 +6,6 @@ Layer 4 helper used by backup/history/execute/rollback. Kept dependency-free.
 from __future__ import annotations
 
 import hashlib
-import os
 import re
 import secrets
 import time

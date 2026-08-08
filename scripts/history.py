@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Iterable, List, Union
+from typing import Any, Union
 
 import vault
 from util import ensure_dir
@@ -25,10 +26,10 @@ def record(
     op_id: str,
     action: str,
     target_files: Iterable[Union[str, Path]],
-    before_hash: "str | None | list",
-    after_hash: "str | None | list",
+    before_hash: str | None | list,
+    after_hash: str | None | list,
     status: str,
-    extra: "dict[str, Any] | None" = None,
+    extra: dict[str, Any] | None = None,
 ) -> dict:
     """Write (or merge into) the history record for ``op_id``.
 
@@ -67,7 +68,7 @@ def load(op_id: str) -> dict:
     return json.loads(p.read_text())
 
 
-def list_all() -> List[dict]:
+def list_all() -> list[dict]:
     d = vault.history_dir()
     if not d.exists():
         return []

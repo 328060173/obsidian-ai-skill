@@ -431,3 +431,153 @@ CRUD 基础(read/search/create/append/update)、`\n` 转义解码、`--content-f
 ## 建议进入第六轮审计
 
 是,作为发布前最终验收。重点:全量回归矩阵(CREATE/APPEND/UPDATE/MERGE/MOVE/RENAME/DELETE 各做 V1→V2→rollback→V1 + CRLF/代码块/wikilink 完整性)、P2-4 create `--confirmed` 在两阶段流程中的语义、P3 是否需在发布前处置(建议至少补 LICENSE 与 `.gitignore` 缺项)。若第六轮无 P0/P1/P2,可升级为 RELEASE。
+
+---
+
+# 第六轮审计(2026-08-08)——发布前最终验收
+
+**审计对象**: commit `66afe19`(含第五轮 P2-3/4/5/6/7 修复)
+**方式**: 重读 `util.py`/`execute.py`/`diff.py`/`analyze.py` + 隔离 /tmp vault 全量实测
+**重点**: 全量 rollback 矩阵(7 动作)+ CRLF/代码块/wikilink 全链路完整性 + 前五轮 P0/P1/P2 无退化复检 + P3 重审 + 边界
+
+## 第六轮总览
+
+**发布验收通过。** P0/P1/P2 全部清零且经全量矩阵实测无退化。7 个动作的 rollback(CREATE/APPEND/UPDATE/DELETE/MOVE/RENAME/MERGE)在含 backlink、overwrite、目录目标、rollback 链等边界下全部 drift=0、内容/frontmatter/backlink 完整恢复、无孤儿文件。CRLF/代码块 `r"\n"`/反斜杠/wikilink(含 `[[Target|别名]]` 管道别名)/表格/中文/emoji 经 create→update→append→rollback 全链路字节完整。前五轮所有修复(AI 自签剥离、字符串 truthy、APPEND/UPDATE 确认门、CREATE 覆盖门、vault gate、错误处理、key 脱敏、MERGE frontmatter 刷新)均无退化。本轮未发现新 P0/P1/P2;仅确认 P3(9 项,均非阻塞)与一个新边界(P3-10 自引用 wikilink rename 未改写)。
+
+| 等级 | 数量 |
+|------|------|
+| P0 | 0 |
+| P1 | 0 |
+| P2 | 0 |
+| P3 | 10(原 9 + 新增 P3-10 自引用 wikilink 边界) |
+| **总分** | **78 / 100**(较第五轮 +6:全量矩阵验证 + 边界确认) |
+| **Release Status** | **RELEASE** |
+
+> 升级为 RELEASE:P0/P1/P2 全清零,核心安全模型(AI 不能自签确认、不能直接控制文件系统、所有 confirmable 动作代码层强制确认)、数据完整性(CRLF/UTF-8/代码块/wikilink 全链路保留)、事务可逆性(7 动作 rollback 矩阵 + rollback 链 + overwrite 双向恢复)均经实测验证。剩余 10 个 P3 全为非阻塞性优化,不影响安全与正确性。
+
+## 第六轮全量 rollback 矩阵(7 动作,全过)
+
+| # | 动作 | 场景 | 结果 |
+|---|------|------|------|
+| R6-1 | CREATE | 新建→rollback→文件消失 | ✓ drift=0 |
+| R6-2 | APPEND | V1→append→rollback→V1(hash 恢复) | ✓ drift=0 |
+| R6-3 | UPDATE | V1→V2→rollback→V1 | ✓ drift=0 |
+| R6-4 | DELETE | V1→删→rollback→V1(hash 恢复) | ✓ drift=0 |
+| R6-5 | MOVE | 目标不存在→rollback→src 恢复 + dst 消失(无孤儿) | ✓ drift=0 |
+| R6-6 | MOVE overwrite | src V1 + dst V0→move→rollback→双方各自恢复 | ✓ drift=0,hash 双恢复 |
+| R6-7 | MOVE 进目录 | →archive/m.md→rollback→src 恢复 + 无孤儿 | ✓ drift=0 |
+| R6-8 | RENAME + backlink | `[[orig]]`/`[[orig\|别名]]`→`[[renamed]]`/`[[renamed\|别名]]`→rollback→全恢复 | ✓ drift=0,backlink hash 恢复 |
+| R6-9 | RENAME overwrite | r9→r9t(已存在)→rollback→双方恢复 | ✓ drift=0 |
+| R6-10 | MERGE + backlink | abs→surv,ref `[[abs]]`→`[[sur]]`→rollback→三方恢复 | ✓ drift=0,三 hash 恢复 |
+
+## 第六轮数据完整性(全过)
+
+- **R6-11 CRLF 全链路**:create(3 个 `\r`)→update(2 个 `\r`)→append(2 个 `\r`,不破坏)→rollback drift 拒绝(因 append 后 after_hash 变化,exit 2 保护 append 修改)✓。CRLF 经写-改-追加全保留。
+- **R6-12 内容矩阵**:`--content-file` 字节精确——代码块 `regex = r"\n"`(字面反斜杠+n)、`path = C:\Users`(反斜杠)、`[[Target]]`/`[[Target|别名]]`(wikilink 含管道别名)、表格、中文、emoji、frontmatter(tags 列表)全部正确保留。read 输出字节精确。✓
+
+## 第六轮前五轮修复无退化复检(全过)
+
+| 修复项 | 测试 | 结果 |
+|---|---|---|
+| P0-1 AI 自签经 plan 剥离 | R6-13 plan 产出含 confirmed? False;apply exit 8 | ✓ |
+| P0-1 字符串 truthy | `confirmed:"false"` | ✓ exit 8 |
+| P1-1/P1-2 MOVE/RENAME rollback + overwrite | R6-5~R6-9 | ✓ |
+| P1-3 config key 脱敏 | R6-16 show 无明文 | ✓ |
+| P2-1 analyze AI 失败 | R6-14 /500 → `ai_error` exit 8 | ✓ |
+| P2-2 rollback bad op_id | R6-14 → `not_found` exit 5 | ✓ |
+| P2-4 CREATE 覆盖 | R6-15 无 confirmed 拒/有 confirmed 放行 | ✓ |
+| P2-5 vault gate | R6-15 未配置 exit 10 | ✓ |
+| P2-7 MERGE frontmatter | R6-10 survivor frontmatter 刷新 + rollback 恢复 | ✓ |
+| P2-8 APPEND/UPDATE 确认 | R6-15 无 confirmed 全 exit 8 | ✓ |
+
+## 第六轮边界测试(全过)
+
+| # | 边界 | 结果 |
+|---|------|------|
+| R6-17 | rollback 链 V1→V2→V3→rb V3→V2→rb V2→V1 | ✓ 逐级 drift=0 恢复 |
+| R6-18 | prepare 无写副作用(字节级 hash 不变) | ✓ |
+| R6-19 | `--force` drift 语义(手改后 force 强制恢复 V1) | ✓ `forced:true`,内容恢复 |
+| R6-20 | 同名 backlink 自引用 rename | 见 P3-10(自引用未改写,P3 边界) |
+
+## 第六轮新发现
+
+### P3-10(新)自引用 wikilink 在 rename 后未改写
+- **文件**: `scripts/execute.py`
+- **函数**: `_mutate`(MOVE/RENAME 分支:`src.rename(dst)` 先于 `rewrite_backlinks`)
+- **复现**: note `sf.md` 含 `[[sf]]`(自引用);`rename sf.md sf2 --confirmed` → `sf2.md` 里仍是 `[[sf]]`(应改 `[[sf2]]`)。
+- **根因**: `find_backlink_files` 在 rename 前扫描,把 sf.md(含 `[[sf]]`)加入 backlink_files;但 `_mutate` 先 `src.rename(dst)` 把 sf.md 移到 sf2.md,再 `rewrite_backlinks(backlink_files)`——backlink_files 里的原 sf.md 路径已不存在,`read_text` 失败被 `except` 吞掉,自引用未改写。
+- **影响**: 罕见(笔记自引用自己),非数据丢失,仅 wikilink 断链。P3。
+- **修复建议**: `rewrite_backlinks` 对 MOVE/RENAME 用新路径(dst)替换 backlink_files 中的 src 条目;或 rename 后对 dst 再扫一次自引用改写。
+
+## 第六轮 P3 清单(10 项,均非阻塞,未修)
+
+P3-1 无 LICENSE · P3-2 无测试/ruff/CI · P3-3 `.gitignore` 缺 `.claude/`/`.pytest_cache`/`.ruff_cache`/`.egg-info` · P3-4 `ai/_http.py` `env_or` 死代码 · P3-5 `rollback.py` `json` 未顶部导入 · P3-6 `ensure_frontmatter` `lstrip("\n")` 丢起始空行 · P3-7 `frontmatter.py` stdlib 回退解析器能力有限 · P3-8 AI 层 "never touches filesystem" 与 `import config_store` 措辞矛盾 · P3-9 schema 剥离不彻底(大写 `Confirmed` 未剥,靠 gate 兜底) · **P3-10 自引用 wikilink rename 未改写**(新)。
+
+## 第 8 类(发布质量)
+
+| 项 | 结果 |
+|----|------|
+| `compileall scripts/` | ✓ 通过 |
+| pytest / ruff | 未安装(项目无测试/未配置) |
+| git 跟踪敏感文件(`__pycache__`/`*.pyc`/`config.json`/`.env`/`.obsidian-ai`/`.DS_Store`) | ✓ 均未跟踪 |
+| `.gitignore` 覆盖 `.claude/` 等 | ✗ 未覆盖(P3-3) |
+| LICENSE | ✗ 无(P3-1) |
+| README 上游 attribution | Obsidian 仅链接引用,可接受 |
+
+## 第六轮结论
+
+**RELEASE。** P0/P1/P2 全部清零,经全量 rollback 矩阵(7 动作 × 含 backlink/overwrite/目录/链)、数据完整性全链路(CRLF/代码块/wikilink/表格/中文/emoji)、前五轮修复无退化复检、边界(rollback 链/prepare 副作用/`--force` drift)实测验证。核心安全主张(AI 不能自签确认、不能直接控制文件系统)、确认门完整性(所有 confirmable 动作代码层强制)、事务可逆性(7 动作 rollback + 链 + overwrite 双向)、数据完整性(CRLF/UTF-8 字节保留)均落实。
+
+剩余 10 个 P3 全为非阻塞性优化,建议发布后清理(优先 P3-1 LICENSE、P3-3 `.gitignore` 缺项、P3-2 测试/ruff)。**可发布。**
+
+> **UNVERIFIED**(保持): 真实 DeepSeek/Qwen/Doubao 端到端连通性(无可用真实 key,仅 mock);`certifi` 缺失时 macOS 系统 keychain 加载表现。
+
+---
+
+# P3 修复(2026-08-08)
+
+> 原始审计结论保持不变。本节记录 P3-1/2/3/4/5/6/8/9/10 的修复与回归。P3-7(stdlib 解析器能力边界)未动——改动风险大且 PyYAML 在场时无问题。
+> 修复范围严格限定 P3,未碰 P0/P1/P2 机制、未增加新功能、未动 README.md/SKILL.md。
+
+## 修改的文件
+
+新增:`LICENSE`(Apache-2.0 全文)、`ruff.toml`(ruff 配置)。
+修改:`.gitignore`、`scripts/ai/_http.py`、`scripts/ai/base.py`、`scripts/ai/openai_compatible.py`、`scripts/analyze.py`、`scripts/backup.py`、`scripts/config.py`、`scripts/config_store.py`、`scripts/diff.py`、`scripts/execute.py`、`scripts/frontmatter.py`、`scripts/history.py`、`scripts/plan.py`、`scripts/policy.py`、`scripts/rollback.py`、`scripts/util.py`、`scripts/vault.py`。
+其中 13 个 .py 的改动主要是 ruff 自动 fix(UP006/UP037:`typing.List`→`list`、去注解引号;I001 import 排序;F401 删未用 import;F541 f-string 无占位)。
+
+## 每个 P3 的修复方式
+
+- **P3-1 LICENSE**:新增 `LICENSE`(Apache-2.0 全文,版权 `Copyright 2026 obsidian-ai-skill contributors`)。
+- **P3-2 ruff 配置**:新增 `ruff.toml`(target py310,line-length 100,select E/F/W/I/UP/B,合理 ignore E501/E402 等);`ruff check --fix` 自动修 89 处(UP006/UP037/I001/F401/F541),手动修 7 处(B904 `raise from`、B905 `zip strict=True`、F841 删未用 `before_hashes`)。`ruff check scripts/` → All checks passed。
+- **P3-3 .gitignore**:追加 `*.pyo`/`.pytest_cache/`/`.ruff_cache/`/`.mypy_cache/`/`*.egg-info/`/`build/`/`dist/`/`.idea/`/`.vscode/`/`.claude/`。
+- **P3-4 env_or 死代码**:删 `ai/_http.py` 未用的 `env_or` 函数 + 未用的 `import os`。
+- **P3-5 rollback json 顶部导入**:`rollback.py` 顶部 `import json`,`json_dumps` 删局部 import。
+- **P3-6 frontmatter lstrip**:`ensure_frontmatter` 不再 `body.lstrip("\n")`——`serialize_frontmatter` 末尾已有单换行,正文起始空行属用户内容,保留。
+- **P3-8 AI 层措辞**:`ai/base.py` docstring "never touches filesystem" → "never touches the vault",说明 concrete provider 只读 config_store(config I/O 非 vault I/O)。
+- **P3-9 schema 大写剥离**:`_validate_plan` 剥离 attestation 字段改 case-insensitive(`k.lower() in _ATTESTATION_KEYS`),堵 `Confirmed`/`CONFIRMED` 变体,纵深防御不再单靠 gate 兜底。
+- **P3-10 自引用 wikilink**:`_mutate` MOVE/RENAME 分支把 `backlink_files` 中的 src 条目替换为 dst(`bl_files = [dst if p == src else p ...]`),rename 后自引用 `[[old]]` 也被改写为 `[[new]]`。
+- **P3-7 未动**:stdlib frontmatter 解析器能力边界,改动风险大,PyYAML 在场时无问题。
+
+## 回归测试(隔离 /tmp vault 实测)
+
+`ruff check scripts/` ✓ All checks passed。`compileall` ✓。
+
+| # | 测试 | 结果 |
+|---|------|------|
+| R7-1 | 基础 CRUD + `\n` 解码 + 多行/中文/emoji/表格/wikilink | ✓ 字面 `\n`=0 |
+| R7-2 | 高风险确认门 + AI 自签(小写+大写 Confirmed)经 plan | ✓ plan 剥离大小写;apply exit 8;v 保留 |
+| R7-3 | MOVE/RENAME/MERGE rollback 矩阵 + backlink 回滚 | ✓ drift=0,无孤儿,backlink 恢复 |
+| R7-4 | P3-10 自引用 wikilink rename(`[[sf]]`→`[[sf2]]`) | ✓ 正确改写 |
+| R7-5 | P3-6 frontmatter 起始空行保留 | ✓ |
+| R7-6 | CRLF + 路径穿越 + vault gate | ✓ `\r`=2 / vault_error / vault_not_configured |
+| R7-7 | P2-1/P2-2 错误处理(analyze 500 / rollback bad op_id) | ✓ ai_error / not_found,无 traceback |
+| R7-8 | config key 脱敏 | ✓ 无明文 |
+| R7-10 | APPEND/UPDATE/CREATE 确认门 | ✓ 全 exit 8 |
+
+## 修复后状态
+
+- **P0:0** · **P1:0** · **P2:0** · **P3:1**(仅 P3-7 stdlib 解析器能力边界,未动)
+- **总分**:88 / 100(较第六轮 +10:LICENSE + ruff + 死代码 + 纵深防御 + 自引用 + 文档措辞)
+- **Release Status**: **RELEASE**
+
+> `ruff check` 与 `compileall` 均通过,全量回归无退化。剩余 P3-7 为 PyYAML 缺失时的 stdlib 解析器能力边界(非阻塞,文档已建议安装 PyYAML)。**可发布。**

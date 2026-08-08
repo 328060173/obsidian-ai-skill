@@ -28,7 +28,7 @@ import json
 import os
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Optional
 
 # Skill root = parent of this file's directory (scripts/).
 SKILL_ROOT = Path(__file__).resolve().parent.parent
@@ -50,7 +50,7 @@ DEFAULT_VAULT = "~/Documents/Obsidian Vault"
 # --------------------------------------------------------------------------- #
 # Read
 # --------------------------------------------------------------------------- #
-def load_raw_config() -> Dict[str, Any]:
+def load_raw_config() -> dict[str, Any]:
     """Return the raw config.json dict (empty if missing or unparseable)."""
     try:
         text = CONFIG_PATH.read_text(encoding="utf-8")
@@ -98,7 +98,7 @@ def is_vault_configured() -> bool:
     return bool(_env(ENV_VAULT) or load_raw_config().get("vault_path"))
 
 
-def get_ai_config() -> Dict[str, str]:
+def get_ai_config() -> dict[str, str]:
     """Return the AI provider config as ``{base_url, model, api_key}``.
 
     Each field is resolved env-first, then config.json. Fields that are unset
@@ -128,7 +128,7 @@ def get_ai_field(field: str) -> str:
 # --------------------------------------------------------------------------- #
 # Write
 # --------------------------------------------------------------------------- #
-def save_config(cfg: Dict[str, Any]) -> None:
+def save_config(cfg: dict[str, Any]) -> None:
     """Atomically write ``cfg`` to config.json (temp file + rename)."""
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(cfg, ensure_ascii=False, indent=2) + "\n"
@@ -148,7 +148,7 @@ def save_config(cfg: Dict[str, Any]) -> None:
         raise
 
 
-def set_dotted(key: str, value: str) -> Dict[str, Any]:
+def set_dotted(key: str, value: str) -> dict[str, Any]:
     """Set a dotted key (e.g. ``ai.base_url`` or ``vault_path``) and save.
 
     Returns the updated full config dict.

@@ -27,7 +27,7 @@ from ai.base import AIError, AIUnavailable  # noqa: E402
 from util import decode_escapes  # noqa: E402
 
 
-def main(argv: "list[str] | None" = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="plan.py", description="Stage 2: decision + patch")
     parser.add_argument("--content", default=None, help="new content as a string")
     parser.add_argument("--content-file", default=None, help="file with new content")

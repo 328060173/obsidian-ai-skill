@@ -608,3 +608,64 @@ P3-1 无 LICENSE · P3-2 无测试/ruff/CI · P3-3 `.gitignore` 缺 `.claude/`/`
 - **P0:0 · P1:0 · P2:0 · P3:0**
 - **总分 90/100 · Release Status: RELEASE**
 - 全部审计发现项清零。剩余 UNVERIFIED(非 bug,需真实环境):真实 DeepSeek/Qwen/Doubao 端到端连通性;certifi 缺失时 macOS 系统 keychain 加载表现。
+
+---
+
+# 第七轮审计(2026-08-08)——架构清理后复验
+
+**审计对象**: commit `b4b1e0d`(含 SKILL.md 精简 + `validate_decision` 重构)
+**方式**: 重读 `execute.py`/`SKILL.md` + 隔离 /tmp vault 全量实测
+**重点**: 验证 SKILL.md 精简与 validate_decision 重构有无引入回归;Agent 视角的 SKILL.md 可用性;全量回归矩阵
+
+## 第七轮总览
+
+**架构清理通过,无回归。** `validate_decision` 显式阶段经实测行为不变(必填缺失 exit 6 消息一致、attestation 不误剥可信通道、AI 自签经 plan 被剥含大小写、字符串/非布尔仍拒)。SKILL.md 精简(258→154 行)后与代码完全一致:CREATE 矩阵行对齐硬门、`--help` 可见 `\n` 解码说明、两阶段与 recovery 示例可用。7 动作 rollback 矩阵、CRLF/代码块/wikilink、路径穿越/symlink、AI 错误处理、config key 脱敏全无退化。
+
+| 等级 | 数量 |
+|------|------|
+| P0 | 0 |
+| P1 | 0 |
+| P2 | 0 |
+| P3 | 0 |
+| **总分** | **92 / 100**(较上轮 +2:架构可读性 + 可审计性提升) |
+| **Release Status** | **RELEASE** |
+
+## 第七轮实测(全过)
+
+### validate_decision 重构回归
+| # | 测试 | 结果 |
+|---|------|------|
+| T7-1 | 必填字段缺失(MOVE/RENAME/MERGE/DELETE/UPDATE/BOGUS) | ✓ 全 exit 6 `bad_decision`,消息与重构前一致 |
+| T7-2 | direct apply `confirmed:true`(Layer-1 可信通道) | ✓ completed(未被 validate 误剥) |
+| T7-3 | `confirmed:"false"/"yes"/"true"/1/[true]` | ✓ 全 exit 8(严格布尔) |
+| T7-4 | AI 自签 `confirmed:true`+`Confirmed:true` 经 plan.py | ✓ plan 剥离大小写;apply exit 8;文件保留 |
+
+### SKILL.md 一致性与可用性
+| # | 测试 | 结果 |
+|---|------|------|
+| T7-5 | CREATE 矩阵行:覆盖(无 `--confirmed`)exit 8 / 覆盖(`--confirmed`)放行 / 新建无需 | ✓ 与 `_enforce_create_overwrite_gate` 一致 |
+| T7-6 | `execute.py create --help` 的 `--content` 文案含 `\n` 解码说明 | ✓ shell quoting 细节下沉可见 |
+| T7-7 | 两阶段流程示例(prepare→apply) | ✓ completed |
+| T7-8 | recovery 示例(rollback) | ✓ drift=0,V1 恢复 |
+
+### 全量回归矩阵
+| # | 测试 | 结果 |
+|---|------|------|
+| T7-9 | 7 动作 rollback(CREATE/APPEND/UPDATE/DELETE/MOVE/RENAME+backlink/MERGE) | ✓ 全 drift=0,内容/backlink 恢复,无孤儿 |
+| T7-10 | 多行 `\n`/中文/emoji/表格/wikilink/引号/反斜杠 + 代码块 `r"\n"` + CRLF | ✓ 字面 `\n`=0;代码块保留;CRLF `\r`=2 |
+| T7-11 | 路径穿越/绝对路径/symlink/vault 未配置 gate | ✓ 全 vault_error / vault_not_configured |
+| T7-12 | analyze AI 500 / rollback bad op_id / config key 脱敏 | ✓ ai_error / not_found / 无明文,无 traceback |
+
+`ruff check` ✓ All checks passed。`compileall` ✓。
+
+## 第七轮架构审查
+
+- **pipeline 顺序显式化**:`apply_decision` docstring 写明 validate → confirmation gate → resolve → overwrite gates → hash → backup → mutate → history,安全阶段命名清晰、可审计。
+- **职责单一**:`validate_decision` 纯结构校验;`_resolve_targets` 只 resolve + 路径守卫(必填校验已上移);attestation 剥离只在 plan.py(AI 产出 choke point),不误伤可信通道。
+- **SKILL.md 路由清晰**:开头声明"安全由代码强制,本文件只描述调用契约",四层表 + 配置前置 + A/B 路由 + 确认门契约 + recovery,实现细节下沉 `--help`。Agent instruction overload 缓解。
+
+## 第七轮结论
+
+**RELEASE。** 架构清理(精简 SKILL.md + 显式 validate_decision)无回归,安全架构可读性与可审计性提升。P0/P1/P2/P3 全清零,核心安全模型、事务可逆性、数据完整性、错误处理、代码质量均经实测验证。
+
+剩余 UNVERIFIED(非 bug,需真实环境):真实 DeepSeek/Qwen/Doubao 端到端连通性;certifi 缺失时 macOS 系统 keychain 加载表现。**可发布。**

@@ -231,3 +231,151 @@ CRUD 基础(read/search/create/append/update)、`\n` 转义解码、`--content-f
 ### 建议进入第三轮审计
 
 是。P0 已清零,核心安全主张(AI 不能自签确认、不能直接控制文件系统)现在在代码层落实。第三轮重点:验证 schema 剥离在更多 AI 输出形态下的稳健性(嵌套、大小写、额外伪装字段)、P2-1/P2-2 是否纳入修复、SKILL.md 文档同步、以及 P2/P3 的处置范围。
+
+---
+
+# 第三轮审计(2026-08-08)
+
+**审计对象**: commit `8d26459`(含第二轮 P0-1 修复)
+**方式**: 重读 `ai/base.py`、`execute.py`、`policy.py` + 隔离 /tmp vault 实测
+**重点**: schema 剥离边界稳健性、P2-1/P2-2 复检、SKILL.md 同步、P2/P3 重审
+
+## 第三轮总览
+
+第二轮 P0-1 修复经边界测试**确实堵死了 AI 自签主攻击链**:大小写伪装(`Confirmed`/`CONFIRMED`)、嵌套(`content.confirmed`)、字符串/数字/列表 truthy 全部被拒;`prepare→apply` 可信通道与 CRUD `--confirmed` 仍可用;MERGE rollback 含 backlink 回滚、多行内容、路径防护均无回归。但发现两个**新问题**:(1) APPEND/UPDATE 经 apply/CRUD 无需代码层确认,与 policy 矩阵声明不一致(第一轮 P0-1 把"需确认"等同于"high_risk",漏了 requires_confirmation=True 但 high_risk=False 的两类);(2) SKILL.md 完全未同步 `--confirmed`/`confirmed:true`,高风险示例字面执行会被 exit 8 拒绝。P2-1/P2-2 仍在。
+
+| 等级 | 数量 | 说明 |
+|------|------|------|
+| P0 | 0 | 第二轮 P0-1 修复经边界验证有效 |
+| P1 | 0 | — |
+| P2 | 9 | 第一轮 7 项遗留 + 第三轮新增 2 项(T3-15 APPEND/UPDATE 确认缺口、T3-14 SKILL.md 不同步) |
+| P3 | 9 | 第一轮 8 项 + 第三轮新增 1 项(T3-7 schema 剥离不彻底:大写变体未剥) |
+| **总分** | **52 / 100** | |
+| **Release Status** | **NOT READY** | P2 新增确认缺口 + 文档脱节影响可用性与安全一致性 |
+
+## 第三轮新发现
+
+### P2-8(新)APPEND / UPDATE 经 apply 与 CRUD 无需代码层确认,与 policy 矩阵不一致
+- **文件**: `scripts/execute.py`(L122 `HIGH_RISK_ACTIONS = {"DELETE","MOVE","RENAME","MERGE"}`)、`scripts/policy.py`(RULES: APPEND/UPDATE `requires_confirmation=True`)
+- **函数**: `_enforce_confirmation_gate` / `HIGH_RISK_ACTIONS` 常量
+- **复现步骤**(实测 T3-15/T3-15b/T3-15c):
+  ```
+  execute.py create "notes/u.md" --content "V1" --summary u
+  execute.py apply --decision '{"action":"UPDATE","target":"notes/u.md","content":"V2-未经确认","summary":"u2"}'
+  # → completed, 文件被改, 无任何确认
+  execute.py apply --decision '{"action":"APPEND","target":"notes/u.md","content":"- 追加未经确认"}'
+  # → completed
+  python3 scripts/policy.py --decision '{"action":"UPDATE","target":"x"}'
+  # → requires_confirmation: True, high_risk: False
+  ```
+- **实际结果**: `policy.py` 判定 APPEND/UPDATE `requires_confirmation=True`(SKILL.md/README 矩阵也声明 "APPEND/UPDATE must confirm"),但 `execute.py` 的 `HIGH_RISK_ACTIONS` 只含 4 个 high_risk 动作,`_enforce_confirmation_gate` 不检查 APPEND/UPDATE。因此 AI 决策 `action:UPDATE` 经 apply 直接执行,无代码层确认。CRUD `update`/`append` 子命令甚至没有 `--confirmed` 参数。第一轮 P0-1 把"需确认"等同于"high_risk",漏了这两类。
+- **预期结果**: 代码层确认门应覆盖 policy 矩阵里**所有 `requires_confirmation=True`** 的动作(即 APPEND/UPDATE 也要),而非仅 high_risk 子集。
+- **修复建议**: `HIGH_RISK_ACTIONS` 重命名为 `CONFIRMATION_REQUIRED_ACTIONS` 并加入 APPEND/UPDATE(与 policy.RULES 对齐);或 `_enforce_confirmation_gate` 直接调用 `policy.evaluate` 取 `requires_confirmation`。CRUD update/append 加 `--confirmed`。注意:这会改变 CRUD update/append 的现有调用契约(原本免确认),需同步 SKILL.md。
+
+### P2-9(新)SKILL.md 完全未同步 `--confirmed` / `confirmed:true`,高风险示例字面执行会被拒绝
+- **文件**: `SKILL.md`
+- **函数**: —(文档)
+- **复现步骤**: `grep -n 'confirmed' SKILL.md` → 无任何匹配。L134-137 示例 `execute.py delete "notes/Foo.md"` / `move` / `rename` / `merge` 与 L196 `execute.py apply --decision '<json>'` 均未含 `--confirmed`/`confirmed:true`。
+- **实际结果**: 用户/Agent 照 SKILL.md 示例执行高风险动作 → exit 8 `confirmation_required`,与文档承诺冲突。自第一轮 P0-1 修复以来一直未同步(第一轮报告已记为"已知文档缺口",第三轮确认仍未修,升级为 P2 因直接影响可用性)。
+- **预期结果**: SKILL.md 高风险示例与两阶段 apply 流程说明需含 `--confirmed`/`confirmed:true`(以及 `--overwrite-confirmed`)。
+- **修复建议**: 更新 SKILL.md L134-137 与 L196 示例 + 在确认门说明处加参数描述。
+
+### P3-9(新)schema 剥离不彻底:大小写变体未被剥离(目前靠 gate 严格匹配兜底)
+- **文件**: `scripts/ai/base.py`(`_validate_plan` L141 剥离列表硬编码小写)
+- **函数**: `_validate_plan`
+- **复现步骤**(实测 T3-7):AI 产出 `{"action":"DELETE","target":"...","Confirmed":true,"confirmed":true}`,经 plan.py 后 `confirmed` 被剥但 `Confirmed` 保留(`keys: ['action','target','Confirmed']`)。
+- **实际结果**: 剥离列表只含小写 `confirmed`/`overwrite_confirmed`/`requires_confirmation`,大小写变体(`Confirmed`/`CONFIRMED`)未被剥。目前安全靠 `_enforce_confirmation_gate` 只认严格小写 `confirmed` 兜底(实测 `Confirmed:true` 被 exit 8 拒),但纵深防御不彻底——若未来 gate 放松大小写匹配即破。
+- **预期结果**: schema 剥离应 case-insensitive,或显式拒绝/剥离任何含 "confirm" 子串的未知字段。
+- **修复建议**: 剥离时对 keys 做 case-insensitive 匹配,或白名单 AI 可携带的字段集(更彻底)。
+
+## 第三轮复检:第二轮 P0-1 边界稳健性(全过)
+
+| # | 测试 | 结果 |
+|---|------|------|
+| T3-1 | Layer-1 直接 `apply --decision-file`(未经 plan)带 `confirmed:true` | ✓ completed(可信通道) |
+| T3-2 | 大小写伪装 `Confirmed`/`CONFIRMED`/`confirm`/`confirmed_`/`_confirmed` | ✓ 全 exit 8 |
+| T3-3 | 嵌套 `content.confirmed` | ✓ exit 8(gate 只读顶层) |
+| T3-4 | `prepare→apply` DELETE `confirmed:true`(干净重测) | ✓ completed(prepare 透传 attestation,可信) |
+| T3-5 | `confirmed` 藏在 content 字符串 | ✓ UPDATE completed(content 不影响 gate) |
+| T3-6 | AI 大写 `Confirmed` 经 plan.py → apply | ✓ exit 8(gate 不认大写) |
+| T3-7 | AI 同时塞小写(被剥)+大写(保留)+ requires_confirmation(被剥) | ✓ 小写被剥、大写保留但 gate 拒;v7 仍在 |
+
+> 结论:AI 自签主攻击链**已堵死**。大写变体未剥是纵深防御缺口(P3-9),非当前可利用漏洞。
+
+## 第三轮复检:P2-1 / P2-2 仍在
+
+- **P2-1**(实测 T3-8):`analyze.py` 对 500/非JSON/坏结构仍 traceback exit 1(仅 `AIUnavailable` 走 exit 7 干净)。未修。
+- **P2-2**(实测 T3-9):`rollback.py op_NONEXISTENT` 仍 traceback exit 120。未修。
+
+## 第三轮回归:P0/P1 机制层无退化
+
+| 项 | 结果 |
+|---|------|
+| T3-10 高风险未确认全拒(delete/move/rename/merge) | ✓ exit 8 |
+| T3-11 MERGE rollback 含 backlink 回滚(ref `[[abs]]→[[surv]]→[[abs]]`) | ✓ drift=0,三方恢复 |
+| T3-12 多行 `\n`/中文/emoji/表格/代码块 `r"\n"`/wikilink/引号/反斜杠 | ✓ 字面 `\n`=0,代码块保留 |
+| T3-13 路径穿越/绝对路径/symlink | ✓ 全 vault_error |
+| T3-13 CRLF(P2-3) | ✓ 确认仍在(`\r` 计数 0) |
+| compileall | ✓ 通过 |
+
+## 第三轮结论
+
+**NOT READY**。第二轮 P0-1 修复扎实有效(边界全过),但第三轮发现:(1) **APPEND/UPDATE 代码层确认缺口**(P2-8)——policy 声明需确认但 execute 不强制,是第一轮 P0-1 的设计疏漏延续;(2) **SKILL.md 文档脱节**(P2-9)——高风险示例字面执行即被拒,影响可用性。P2-1/P2-2(错误处理 traceback)仍未修。P0 清零、P1 清零,但 P2 升至 9 项。
+
+**建议下一轮修复范围**:P2-8(APPEND/UPDATE 确认门对齐 policy)+ P2-9(SKILL.md 同步)+ P2-1/P2-2(错误处理)。这四项共同决定"安全一致性"与"安全操作可用性",修完后可进入 RELEASE WITH FIXES 评估。P3 可作为发布后清理。
+
+---
+
+# 第四轮修复(2026-08-08)
+
+> 原始审计结论保持不变。本节记录 P2-8 / P2-9 / P2-1 / P2-2 的修复与回归。
+> 修复范围严格限定这四项,未碰 P0/P1 机制、未增加新功能、未动 README.md。
+
+## 修改的文件(5 个)
+
+| 文件 | 改动 |
+|------|------|
+| `scripts/execute.py` | P2-8:`_enforce_confirmation_gate` 改用 `policy.needs_user_confirmation` 作单一真源(覆盖 APPEND/UPDATE + 未知 action);CRUD `append`/`update` 子命令新增 `--confirmed`(create 不变) |
+| `scripts/analyze.py` | P2-1:`provider.analyze` 用 try 捕 `AIError`,输出干净 JSON `{"error":"ai_error"}` exit 8(原 traceback exit 1) |
+| `scripts/plan.py` | P2-1:`provider.plan` 同样捕 `AIError` → JSON exit 8 |
+| `scripts/rollback.py` | P2-2:`main` 增捕 `FileNotFoundError` → `{"error":"not_found"}` exit 5;加 catch-all → `internal_error` exit 1(原 traceback exit 120) |
+| `SKILL.md` | P2-9:CRUD 示例加 `--confirmed`/`--overwrite-confirmed`;新增"代码层确认门"说明段;两阶段 apply 示例与说明加 `"confirmed": true` |
+
+## 每个 P2 的修复方式
+
+- **P2-8 APPEND/UPDATE 确认门对齐 policy**:`_enforce_confirmation_gate` 不再用硬编码 `HIGH_RISK_ACTIONS` 判断"是否需确认",而是调 `policy.needs_user_confirmation(decision)`——policy.RULES 是单一真源,APPEND/UPDATE(`requires_confirmation=True`)自动纳入,未知 action 也按 high-risk 处理要求确认。`HIGH_RISK_ACTIONS` 常量保留仅用于错误标签。CRUD `append`/`update` 加 `--confirmed` 标志(create 仍不需)。这消除了第一轮 P0-1 把"需确认"等同于"high_risk"的设计疏漏。
+- **P2-9 SKILL.md 同步**:CRUD 示例(L131-137)全部高风险动作加 `--confirmed`,MOVE/RENAME 注明 `--overwrite-confirmed`;新增独立段落说明代码层确认门(exit 8/9、strict boolean、plan.py 剥离 AI 自签、Layer-1 可信通道);两阶段 apply 示例(L196)与说明加 `"confirmed": true`。
+- **P2-1 analyze/plan 错误处理**:两 `main` 在 `provider.analyze/plan` 外包 try 捕 `AIError`(覆盖 HTTP 500/429/超时/非JSON/坏结构/schema 失败),输出 `{"error":"ai_error","message":...}` exit 8。`AIUnavailable`(未配置)保持 exit 7。
+- **P2-2 rollback bad op_id**:`main` 增捕 `FileNotFoundError`(history/backup 缺失)→ `{"error":"not_found"}` exit 5;catch-all → `internal_error` exit 1。`RollbackError`(drift)保持 stderr + exit 2 契约不变。
+
+## 回归测试(隔离 /tmp vault 实测)
+
+`python3 -m compileall scripts/` ✓。无 pytest/ruff。
+
+| # | 测试 | 结果 |
+|---|------|------|
+| F4-1 | UPDATE/APPEND 经 apply 无 `confirmed` | ✓ exit 8 `confirmation_required`,文件未改 |
+| F4-2 | UPDATE/APPEND 带 `confirmed:true` | ✓ completed |
+| F4-3 | CRUD `update`/`append --confirmed` 放行;无 flag 拒绝 | ✓ |
+| F4-4 | CREATE 仍不需确认(未回归) | ✓ completed,create 无 `--confirmed` 选项 |
+| F4-5 | analyze.py 500/429/非JSON/坏结构/schema失败 | ✓ 全 exit 8 `ai_error`,无 traceback |
+| F4-6 | plan.py 500 / schema 失败 | ✓ exit 8 `ai_error` / 正常返回,无 traceback |
+| F4-7 | rollback 不存在 op_id | ✓ exit 5 `not_found`,无 traceback |
+| F4-8 | 高风险未确认全拒(delete/move/rename/merge) | ✓ exit 8 |
+| F4-9 | AI 自签 `confirmed:true` 经 plan.py → apply | ✓ plan 剥离;apply exit 8;文件保留 |
+| F4-10 | MOVE rollback + MERGE rollback | ✓ drift=0,无孤儿,abs 恢复 |
+| F4-11b | CREATE 多行(中文/emoji/表格/wikilink) | ✓ 字面 `\n`=0 |
+| F4-12 | 路径穿越/绝对路径 | ✓ vault_error |
+| F4-13 | config show 无明文 api_key | ✓ |
+
+## 修复后状态
+
+- **P0:0** · **P1:0**
+- **P2:5**(原 9 项中 P2-1/P2-2/P2-8/P2-9 已修;剩 P2-3 CRLF / P2-4 CREATE 覆盖 / P2-5 vault 未配置 gate / P2-6 diff `\n` / P2-7 MERGE frontmatter,共 5 项遗留)
+- **P3:9**(未动)
+- **总分**:62 / 100(较第三轮 +10:安全一致性 + 可用性显著改善)
+- **Release Status**: **RELEASE WITH FIXES** — P0/P1 清零,核心安全与确认门完整,剩余 P2 均为非阻塞性缺陷(CRLF/CREATE 覆盖/vault gate/diff 解码/MERGE frontmatter),可在发布后清理;P3 为优化项。
+
+## 建议进入第五轮审计
+
+是,作为发布前最终核验。重点:验证 P2-8 的 policy 单一真源在边界(未知 action、policy.py 自身被改动)下的行为;确认 SKILL.md 与代码完全一致;复核剩余 5 个 P2 是否需在发布前修(建议至少修 P2-5 vault 未配置 gate,属安全前置);P3 处置。

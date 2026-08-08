@@ -129,13 +129,27 @@ configured** (degradation mode):
 python3 scripts/execute.py read "notes/Foo.md"
 python3 scripts/execute.py search "kernel scheduling" --top 5
 python3 scripts/execute.py create "notes/Foo.md" --content "..." --summary "..." --tags "a,b"
-python3 scripts/execute.py append "notes/Foo.md" --content "extra line"
-python3 scripts/execute.py update "notes/Foo.md" --content "full new body" --summary "..."
-python3 scripts/execute.py delete "notes/Foo.md"          # high-risk: get explicit consent first
-python3 scripts/execute.py move   "notes/Foo.md" "archive/Foo.md"
-python3 scripts/execute.py rename "notes/Foo.md" "FooRenamed"
-python3 scripts/execute.py merge  "notes/Old.md" "notes/New.md"
+# APPEND/UPDATE/MOVE/RENAME/MERGE/DELETE modify existing data → require --confirmed
+# (attests you obtained explicit user consent). MOVE/RENAME onto an existing file
+# additionally require --overwrite-confirmed.
+python3 scripts/execute.py append "notes/Foo.md" --content "extra line" --confirmed
+python3 scripts/execute.py update "notes/Foo.md" --content "full new body" --summary "..." --confirmed
+python3 scripts/execute.py delete "notes/Foo.md" --confirmed
+python3 scripts/execute.py move   "notes/Foo.md" "archive/Foo.md" --confirmed
+python3 scripts/execute.py rename "notes/Foo.md" "FooRenamed" --confirmed
+python3 scripts/execute.py merge  "notes/Old.md" "notes/New.md" --confirmed
 ```
+
+**The code-layer confirmation gate (non-negotiable).** `APPEND`, `UPDATE`,
+`MOVE`, `RENAME`, `MERGE`, `DELETE` are refused at exit code 8
+(`confirmation_required`) unless you pass `--confirmed` (CRUD subcommands) or set
+`"confirmed": true` (strict boolean) in the decision JSON (apply path). This gate
+is enforced in `execute.py` from `policy.needs_user_confirmation` — it is the
+single source of truth and ignores the AI's `requires_confirmation` field (which
+`plan.py` strips from AI output, so the AI cannot self-sign). You set
+`--confirmed` / `"confirmed": true` only **after** obtaining real verbal consent.
+For `MOVE`/`RENAME` onto an existing file, also pass `--overwrite-confirmed` /
+`"overwrite_confirmed": true` (exit 9 `overwrite_refused` otherwise).
 
 **Passing multiline content — read this to avoid `\n` showing up literally in notes.**
 
@@ -188,16 +202,21 @@ python3 scripts/policy.py   --decision '<decision JSON>'           # verdict: pr
 ```
 python3 scripts/diff.py --decision '<decision JSON>'
 ```
-Present the diff to the user. For high-risk actions (`MERGE`, `MOVE`, `RENAME`,
-`DELETE`) you **must obtain explicit verbal consent** before proceeding.
+Present the diff to the user. For any confirmable action (`APPEND`, `UPDATE`,
+`MERGE`, `MOVE`, `RENAME`, `DELETE`) you **must obtain explicit verbal consent**
+before proceeding — then carry that consent into `apply` via `"confirmed": true`.
 
 **Hash Check 2 + execute:**
 ```
-python3 scripts/execute.py apply --decision '<decision JSON (with _before_hash)>'
+python3 scripts/execute.py apply --decision '<decision JSON (with _before_hash) + "confirmed": true>'
 ```
 This re-verifies the file hasn't changed since Hash Check 1 (catches edits the user made
 while you were confirming), backs up, writes, and records the transaction. Returns an
-`operation_id`.
+`operation_id`. The `"confirmed": true` attestation is **required** for every
+confirmable action; without it `apply` exits 8 and writes nothing. (For `MOVE`/`RENAME`
+onto an existing file, also add `"overwrite_confirmed": true`.) `plan.py` strips any
+`confirmed`/`requires_confirmation` the AI emitted, so only your Layer-1 attestation
+arms the gate.
 
 ## The Policy matrix (hardcoded — your source of truth)
 

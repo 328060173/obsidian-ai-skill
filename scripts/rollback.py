@@ -174,11 +174,21 @@ def main(argv: "list[str] | None" = None) -> int:
     parser.add_argument("operation_id")
     parser.add_argument("--force", action="store_true", help="restore even if the vault drifted")
     args = parser.parse_args(argv)
+    # P2-2: emit clean JSON errors (not tracebacks) for missing history/backup and
+    # any other failure. RollbackError (drift) stays a stderr refusal + exit 2 to
+    # preserve the existing contract; others go to stdout as JSON.
     try:
         result = rollback(args.operation_id, force=args.force)
     except RollbackError as e:
         sys.stderr.write(f"ROLLBACK REFUSED: {e}\n")
         return 2
+    except FileNotFoundError as e:
+        print(json_dumps({"error": "not_found", "message": str(e)}))
+        return 5
+    except Exception as e:  # noqa: BLE001 — last-resort so the CLI never dumps a traceback
+        print(json_dumps({"error": "internal_error",
+                          "message": f"{type(e).__name__}: {e}"}))
+        return 1
     print(json_dumps(result))
     return 0
 

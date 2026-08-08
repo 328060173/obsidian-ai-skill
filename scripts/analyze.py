@@ -30,7 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import execute  # noqa: E402
 import vault  # noqa: E402
 from ai import router  # noqa: E402
-from ai.base import AIUnavailable  # noqa: E402
+from ai.base import AIError, AIUnavailable  # noqa: E402
 
 
 def gather_candidates(search_queries: list, top: int) -> list:
@@ -68,7 +68,14 @@ def main(argv: "list[str] | None" = None) -> int:
         print(json.dumps({"error": "ai_unavailable", "message": str(e)}, ensure_ascii=False))
         return 7
 
-    analysis = provider.analyze(args.user_input)
+    # P2-1: catch AI-layer failures (HTTP 500/429, timeout, non-JSON, bad shape,
+    # schema violation) and emit a clean JSON error + exit code instead of a raw
+    # traceback. Only AIUnavailable (no provider) is a distinct degradation case.
+    try:
+        analysis = provider.analyze(args.user_input)
+    except AIError as e:
+        print(json.dumps({"error": "ai_error", "message": str(e)}, ensure_ascii=False))
+        return 8
     candidates = gather_candidates(analysis.get("search_queries", []), args.top)
     print(
         json.dumps(

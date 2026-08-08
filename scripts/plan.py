@@ -23,7 +23,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from ai import router  # noqa: E402
-from ai.base import AIUnavailable  # noqa: E402
+from ai.base import AIError, AIUnavailable  # noqa: E402
 from util import decode_escapes  # noqa: E402
 
 
@@ -58,7 +58,12 @@ def main(argv: "list[str] | None" = None) -> int:
         print(json.dumps({"error": "ai_unavailable", "message": str(e)}, ensure_ascii=False))
         return 7
 
-    decision = provider.plan(content, candidates)
+    # P2-1: catch AI-layer failures and emit a clean JSON error + exit code.
+    try:
+        decision = provider.plan(content, candidates)
+    except AIError as e:
+        print(json.dumps({"error": "ai_error", "message": str(e)}, ensure_ascii=False))
+        return 8
     print(json.dumps(decision, indent=2, ensure_ascii=False))
     return 0
 

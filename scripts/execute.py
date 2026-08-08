@@ -31,6 +31,7 @@ from typing import Any, Iterable, List, Tuple
 import backup
 import frontmatter as fm
 import history
+import policy
 import vault
 from util import decode_escapes, ensure_dir, gen_operation_id, sha256_file
 
@@ -117,29 +118,36 @@ class OverwriteError(Exception):
     overwrite consent (P1-2). Refuses to clobber the destination."""
 
 
-# High-risk actions that ALWAYS require code-layer confirmation, regardless of
-# what the AI or CLI claims. Mirrors policy.RULES high_risk=True entries.
+# High-risk actions that also rewrite backlinks / delete files. Used to label
+# errors and decide whether to treat an unknown action as high-risk. The set of
+# actions that REQUIRE confirmation is owned by ``policy.RULES`` (single source
+# of truth) and queried via ``policy.needs_user_confirmation`` — so APPEND/UPDATE
+# (requires_confirmation=True, high_risk=False) are gated too. P2-8.
 HIGH_RISK_ACTIONS = {"DELETE", "MOVE", "RENAME", "MERGE"}
 
 
 def _enforce_confirmation_gate(action: str, decision: dict) -> None:
-    """P0-1: the ONLY authority that can release a high-risk action.
+    """P0-1 / P2-8: the ONLY authority that can release a confirmable action.
+
+    Uses ``policy.needs_user_confirmation`` as the single source of truth for
+    *which* actions need confirmation (APPEND/UPDATE/MOVE/RENAME/MERGE/DELETE and
+    any unknown action), so the code layer never drifts from the policy matrix.
 
     ``confirmed`` is a deliberate attestation set by Layer 1 (the Agent) after
     obtaining explicit verbal user consent — it is NOT the AI's
     ``requires_confirmation`` (which plan.py strips, and which is ignored here).
-    Without it, every high-risk action is refused before any path resolution,
+    Without it, every confirmable action is refused before any path resolution,
     hash check, or backup runs.
 
     Round 2: the check is strict boolean (``is True``) so a non-bool truthy value
     (e.g. the string ``"false"`` or ``"yes"``) cannot arm the gate. Combined with
     plan.py stripping attestation fields from AI output, the AI cannot self-sign.
     """
-    if action not in HIGH_RISK_ACTIONS:
+    if not policy.needs_user_confirmation(decision):
         return
     if decision.get("confirmed") is not True:
         raise ConfirmationRequiredError(
-            f"Action {action} is high-risk and requires explicit user confirmation. "
+            f"Action {action} requires explicit user confirmation (per policy matrix). "
             f"Refusing to execute. The AI's 'requires_confirmation' field is ignored "
             f"and stripped by plan.py. Layer 1 must set 'confirmed: true' (strict "
             f"boolean) in the decision JSON (apply path) or pass --confirmed (CRUD "
@@ -627,7 +635,7 @@ def main(argv: "list[str] | None" = None) -> int:
     p_search.add_argument("--top", type=int, default=10)
     p_search.add_argument("--content-only", action="store_true")
 
-    def _add_write(name: str, help_: str, action: str):
+    def _add_write(name: str, help_: str, action: str, *, needs_confirmed: bool = False):
         sp = sub.add_parser(name, help=help_)
         sp.add_argument("target")
         sp.add_argument("--content", default="")
@@ -635,12 +643,21 @@ def main(argv: "list[str] | None" = None) -> int:
         sp.add_argument("--summary", default="")
         sp.add_argument("--change-summary", default="")
         sp.add_argument("--tags", default="")
+        if needs_confirmed:
+            sp.add_argument(
+                "--confirmed", action="store_true",
+                help="required — attests the user explicitly consented to this "
+                     "modification of an existing note (per policy matrix)",
+            )
         sp.set_defaults(action=action, _build=True)
         return sp
 
     _add_write("create", "Create a new note (frontmatter injected)", "CREATE")
-    _add_write("append", "Append content to a note", "APPEND")
-    _add_write("update", "Replace a note's body (frontmatter refreshed)", "UPDATE")
+    # P2-8: APPEND/UPDATE require confirmation per policy.RULES (requires_confirmation=True)
+    _add_write("append", "Append content to a note (requires confirmation)", "APPEND",
+               needs_confirmed=True)
+    _add_write("update", "Replace a note's body (frontmatter refreshed, requires confirmation)",
+               "UPDATE", needs_confirmed=True)
 
     p_del = sub.add_parser("delete", help="Delete a note (high-risk)")
     p_del.add_argument("target")

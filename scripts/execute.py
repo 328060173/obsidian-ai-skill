@@ -127,31 +127,40 @@ def _enforce_confirmation_gate(action: str, decision: dict) -> None:
 
     ``confirmed`` is a deliberate attestation set by Layer 1 (the Agent) after
     obtaining explicit verbal user consent — it is NOT the AI's
-    ``requires_confirmation`` (which is ignored). Without it, every high-risk
-    action is refused before any path resolution, hash check, or backup runs.
+    ``requires_confirmation`` (which plan.py strips, and which is ignored here).
+    Without it, every high-risk action is refused before any path resolution,
+    hash check, or backup runs.
+
+    Round 2: the check is strict boolean (``is True``) so a non-bool truthy value
+    (e.g. the string ``"false"`` or ``"yes"``) cannot arm the gate. Combined with
+    plan.py stripping attestation fields from AI output, the AI cannot self-sign.
     """
     if action not in HIGH_RISK_ACTIONS:
         return
-    if not decision.get("confirmed"):
+    if decision.get("confirmed") is not True:
         raise ConfirmationRequiredError(
             f"Action {action} is high-risk and requires explicit user confirmation. "
-            f"Refusing to execute. The AI's 'requires_confirmation' field is ignored. "
-            f"Layer 1 must set 'confirmed: true' in the decision JSON (apply path) or "
-            f"pass --confirmed (CRUD subcommand) AFTER obtaining real user consent."
+            f"Refusing to execute. The AI's 'requires_confirmation' field is ignored "
+            f"and stripped by plan.py. Layer 1 must set 'confirmed: true' (strict "
+            f"boolean) in the decision JSON (apply path) or pass --confirmed (CRUD "
+            f"subcommand) AFTER obtaining real user consent."
         )
 
 
 def _enforce_overwrite_gate(action: str, decision: dict, dst_existed: bool) -> None:
     """P1-2: refuse MOVE/RENAME onto an existing destination unless the user
-    explicitly consented to overwrite. Prevents silent data loss."""
+    explicitly consented to overwrite. Prevents silent data loss.
+
+    Round 2: strict boolean (``is True``); see _enforce_confirmation_gate.
+    """
     if action not in ("MOVE", "RENAME") or not dst_existed:
         return
-    if not decision.get("overwrite_confirmed"):
+    if decision.get("overwrite_confirmed") is not True:
         raise OverwriteError(
             f"{action} target already exists; refusing to overwrite (would lose the "
             f"destination's current content). Re-run with 'overwrite_confirmed: true' "
-            f"in the decision JSON (apply) or --overwrite-confirmed (CRUD) AFTER "
-            f"obtaining explicit user consent to overwrite."
+            f"(strict boolean) in the decision JSON (apply) or --overwrite-confirmed "
+            f"(CRUD) AFTER obtaining explicit user consent to overwrite."
         )
 
 

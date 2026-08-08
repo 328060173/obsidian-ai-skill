@@ -133,3 +133,10 @@ def _validate_plan(data: Any) -> None:
             raise AIOutputError(f"action {action} requires a non-empty 'target'.")
     # Normalize action to uppercase.
     data["action"] = action
+    # P0-1 (round 2): strip attestation fields the AI must never carry. These are
+    # Layer-1-only attestations (set by the Agent AFTER real user consent); if the
+    # model emits them they are untrusted self-signatures that would bypass the
+    # confirmation gate. Removing them here is the choke point: every AI decision
+    # flows through plan.py, so the AI can never arm a high-risk action on its own.
+    for k in ("confirmed", "overwrite_confirmed", "requires_confirmation"):
+        data.pop(k, None)

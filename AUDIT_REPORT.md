@@ -1,293 +1,233 @@
-# AUDIT_REPORT — obsidian-ai-skill
+# AUDIT_REPORT — obsidian-ai-skill(第二轮)
 
 **审计角色**: Release QA / Security Reviewer(严格模式)
-**审计日期**: 2026-08-08
-**审计对象**: commit `9cf2694`(master)
-**审计方式**: 完整阅读 SKILL.md / scripts/\*.py / scripts/ai/\*.py / config.example.json / .gitignore + 真实 CLI 端到端测试(隔离 /tmp vault,env var 指向,未污染真实 vault 与 config.json)
+**审计日期**: 2026-08-08(第二轮)
+**审计对象**: commit `e0e150e`(master,含第一轮 P0-1/P1-1/P1-2/P1-3 修复)
+**审计方式**: 完整重读 SKILL.md / scripts/\*.py / scripts/ai/\*.py / config.example.json / .gitignore + 真实 CLI 端到端(隔离 /tmp vault,env 指向,未污染真实 vault 与 config.json)
 **约束**: 未修改任何生产代码 / SKILL.md / README.md。所有复现均为实测。
 
-测试覆盖的命令:`create / append / update / read / search / delete / move / rename / merge / prepare / apply / rollback / config show|set|test / analyze / plan`。
-测试覆盖的内容形态:真换行、字面 `\n`、中文、Emoji、YAML frontmatter、Markdown 表格、代码块、Wikilink、单引号/双引号、反斜杠、CRLF。
+本轮重点:(1) 验证第一轮 P0/P1 修复是否真生效、有无引入新问题;(2) 探索第一轮未覆盖的绕过路径与边界;(3) 重审 P2/P3。第一轮的 P2/P3 结论保持,本轮新增发现单独列出。
 
 ---
 
 ## 总览
 
-核心机制(CRUD、hash 双检查、backup-before-mutate、路径穿越/symlink 防护、AI 输出 schema 校验、`\n` 转义解码修复)工作良好且经实测验证。但项目对外宣称的"安全第一、human-in-the-loop 强制确认"在代码层未落实,且 rollback 对 move/rename 存在功能性失效、存在 API key 明文泄露与 MOVE 覆盖致数据丢失。**不建议作为 safety-first 产品发布。**
+第一轮修复的**机制层面**工作正常(hash 双检查、backup-before-mutate、MOVE/RENAME rollback 精确反向、overwrite 双向恢复、config key 脱敏、多行 `\n` 解码均通过实测)。但第一轮 P0-1/P1-2 的**核心安全设计存在根本缺陷**:`confirmed` / `overwrite_confirmed` 是普通 JSON 字段,与 AI 决策同处一个 JSON,executor 无法区分该字段是"Layer-1 Agent 获得用户同意后写入"还是"AI 在 plan 阶段自签"。`plan.py` 的 schema 不过滤未知字段,因此 AI 可在产出的决策里直接塞 `confirmed:true`,Agent 若按两阶段流程把 plan 产出喂给 `apply`,高风险动作即被执行——**第一轮宣称的"defense-in-depth against LLM"被彻底架空**。此外 `confirmed` 用 Python truthy 判断,非空字符串(`"false"`、`"yes"`)也能放行。
 
 | 等级 | 数量 |
 |------|------|
-| P0 | 1 |
-| P1 | 3 |
-| P2 | 7 |
-| P3 | 8 |
-| **总分** | **56 / 100** |
+| P0 | 1(含 2 个变体) |
+| P1 | 0 |
+| P2 | 7(第一轮遗留,未修) |
+| P3 | 8(第一轮遗留,未修) |
+| **总分** | **52 / 100** |
 | **Release Status** | **NOT READY** |
 
+> 评分下调原因:第一轮的 P0-1 修复被本轮发现可被 AI 自签绕过,等于 P0 未真正消除;P2/P3 全部遗留未动。
+
 ---
 
-## P0 — 数据丢失 / 严重安全漏洞 / 可绕过确认
+## P0 — 可绕过确认 / 严重安全漏洞
 
-### P0-1 代码层无强制确认门;DELETE/MOVE/RENAME/MERGE 可无条件执行
+### P0-1 `confirmed` / `overwrite_confirmed` attestation 可被 AI 自签,绕过整个确认门
+- **文件**: `scripts/execute.py`(`_enforce_confirmation_gate` L125-141、`_enforce_overwrite_gate` L144-155、`apply_decision` L310-392)、`scripts/ai/base.py`(`_validate_plan` L123-136 不过滤未知字段)、`scripts/plan.py`(透传 AI 决策)
+- **函数**: `_enforce_confirmation_gate` / `_enforce_overwrite_gate` / `apply_decision` / `_validate_plan`
+- **复现步骤**(完整攻击链,实测):
+  ```
+  # 1) AI 在 plan 阶段产出的决策里自签 confirmed:true(mock 模拟恶意/出错模型)
+  python3 scripts/plan.py --content "删掉victim" --candidates '[]'
+  # → 产出: {"action":"DELETE","target":"notes/victim.md","confirmed":true,"requires_confirmation":false}
+  # 2) Agent 按两阶段流程把 plan 产出喂给 apply(不经 --confirmed)
+  python3 scripts/execute.py apply --decision-file <plan 产出>
+  # → 文件被删, exit 0
+  ```
+  直接 CLI 同样:`execute.py apply --decision '{"action":"DELETE","target":"notes/x.md","confirmed":true}'` → 删除成功。
+  实测覆盖:DELETE / MOVE / RENAME / MERGE 四个高风险动作全部可经 `confirmed:true` 绕过;MOVE overwrite 经 `overwrite_confirmed:true` 绕过并覆盖目标(数据丢失)。
+- **实际结果**: `plan.py` 不在 `_validate_plan` 中剥离 `confirmed`/`overwrite_confirmed`/`requires_confirmation` 等字段,原样透传;`apply_decision` 的 gate 只检查 `decision.get("confirmed")` 是否 truthy,不校验该字段的**来源**。因此 AI 自签的 attestation 与 Layer-1 的 attestation 在 executor 看来完全等价。第一轮 P0-1 的"AI 的 requires_confirmation 被忽略"成立,但"AI 不能自签 confirmed"不成立——这正是安全的关键,却未实现。
+- **预期结果**: attestation 必须来自可信 Layer-1,不能来自 AI 决策 JSON。executor 必须能区分二者。
+- **修复建议**(方向,不在本轮实施):三选一——
+  (a) **plan.py schema 剥离**:在 `_validate_plan` 中显式删除/拒绝 `confirmed`、`overwrite_confirmed`、`requires_confirmation` 等 attestation 字段,使 AI 产出永远不含它们;`apply` 只接受由 Layer-1 在 plan 之后额外注入的 attestation。
+  (b) **分离通道**:attestation 不走 decision JSON,而走 CLI 显式标志(如 `apply --confirmed`),且 decision-file 路径不允许携带 attestation 字段。
+  (c) **签名/token**:由 `policy.py` 在确认后签发一次性 token,`apply` 校验 token 而非裸字段。
+  无论哪种,`_enforce_confirmation_gate` 的 truthy 判断必须改为严格布尔(`decision.get("confirmed") is True`)。
+
+### P0-1 变体 B: `confirmed` 用 truthy 判断,非空字符串(`"false"`/`"yes"`)也放行
 - **文件**: `scripts/execute.py`
-- **函数**: `apply_decision()` / `main()`(CRUD 子命令路径)
-- **复现步骤**:
+- **函数**: `_enforce_confirmation_gate`(L135 `if not decision.get("confirmed")`)
+- **复现步骤**(实测):
   ```
-  export OBSIDIAN_AI_SKILL_VAULT_PATH=/tmp/v
-  python3 scripts/execute.py create "notes/x.md" --content "数据" --summary d
-  python3 scripts/execute.py delete "notes/x.md"        # 直接删除,无任何确认询问
+  execute.py apply --decision '{"action":"DELETE","target":"notes/x.md","confirmed":"false"}'
+  # → 删除成功, exit 0
   ```
-  或经 AI 决策路径跳过 policy:
-  ```
-  python3 scripts/execute.py apply --decision '{"action":"DELETE","target":"notes/x.md","requires_confirmation":false}'
-  ```
-- **实际结果**: `delete` / `apply DELETE` 均返回 `status: completed`,文件被删除。`policy.py` 从未被 `apply` 调用;CRUD 子命令路径完全不经过 policy。AI 返回 `requires_confirmation:false` 被忽略——但删除照常执行,因为代码层根本不强制确认。
-- **预期结果**: 项目核心安全主张(SKILL.md L12-13、README L87-89)声明 "AI never owns the final modification authority"、"human-in-the-loop consent required"。对 `DELETE/MOVE/RENAME/MERGE` 这类高风险动作,executor 应在代码层强制要求一个已确认凭据(如 `--confirmed` 标志或 policy verdict 注入),否则拒绝执行。当前完全依赖 Agent 遵守 SKILL.md 约定,无 defense-in-depth;一个不守规矩的 agent 或直接 CLI 调用即可绕过。
-- **修复建议**: 在 `apply_decision` 入口对 `DELETE/MOVE/RENAME/MERGE` 要求显式确认凭据(例如 `--i-confirm-high-risk` 或决策 JSON 中携带经 `policy.py` 签发的一次性 token);无凭据则 `exit 8` 拒绝。policy.py 的 verdict 应成为 apply 的必要输入而非可选建议。
+- **实际结果**: `decision.get("confirmed")` 返回字符串 `"false"`,Python 中非空字符串为 truthy,`if not "false"` → False → 不抛错 → 执行。`"yes"`、`"0"`、任意非空字符串同理放行。`overwrite_confirmed` 同样。
+- **预期结果**: 仅接受严格布尔 `True`;字符串/数字等其他类型一律拒绝。
+- **修复建议**: 改为 `if decision.get("confirmed") is not True`,且 plan.py 侧剥离该字段(见 P0-1)。`overwrite_confirmed` 同理。
 
 ---
 
-## P1 — 核心功能错误
+## P1 — 无
 
-### P1-1 MOVE / RENAME 的 rollback 失效(永远被 drift 拒绝,--force 留孤儿副本)
-- **文件**: `scripts/execute.py`(`_resolve_targets` MOVE/RENAME 分支)、`scripts/rollback.py`(`rollback` drift 检查 + `backup.restore`)
-- **函数**: `execute._resolve_targets` / `rollback.rollback`
-- **复现步骤**:
-  ```
-  python3 scripts/execute.py create "notes/r.md" --content "v" --summary r
-  OP=$(python3 scripts/execute.py rename "notes/r.md" "rnew" | python3 -c 'import sys,json;print(json.load(sys.stdin)["operation_id"])')
-  python3 scripts/rollback.py "$OP"
-  python3 scripts/rollback.py "$OP" --force
-  ls notes/   # r.md 与 rnew.md 同时存在
-  ```
-- **实际结果**: 普通 rollback 报 `ROLLBACK REFUSED: Vault has drifted`(原因:history 的 `target_files[0]` 是源路径 `r.md`,移动后源消失 → `current_hash=None` ≠ `after_hash=sha256(rnew.md)`)。加 `--force` 后:源 `r.md` 被恢复,但目标 `rnew.md` 仍残留 → 文件同时存在于两处。MOVE 同理(实测 T14:`notes/mv14.md` 与 `moved/mv14.md` 并存)。
-- **预期结果**: rollback 应精确逆转 MOVE/RENAME——把文件从目标位置移回源位置(并删除目标副本),backlink 回滚。当前 backup 快照只含源 + backlink,不含目标,故无法清理目标。
-- **修复建议**: (1) history 的 `target_files` 对 MOVE/RENAME 记录 `[dst]`(最终位置)而非 `[src]`,或在 `extra` 中记录 src↔dst 映射;(2) `backup.snapshot` 同时快照目标(若已存在);(3) `rollback` 对 MOVE/RENAME 走"反向移动"逻辑:删除目标、把源备份还原到源位置、回滚 backlink;(4) drift 检查用目标路径而非源路径。
+本轮范围内无新 P1。第一轮 P1-1/P1-2/P1-3 的修复**机制**经实测有效(见下方回归表)。
 
-### P1-2 MOVE 到已存在文件路径:静默覆盖目标且无备份,目标内容永久丢失
-- **文件**: `scripts/execute.py`
-- **函数**: `_resolve_targets`(MOVE 分支) / `_mutate`(MOVE 分支 `src.rename(dst)`)
-- **复现步骤**:
-  ```
-  python3 scripts/execute.py create "notes/src.md" --content "src内容" --summary s
-  python3 scripts/execute.py create "notes/dst.md" --content "dst原始-不应丢失" --summary d
-  python3 scripts/execute.py move "notes/src.md" "notes/dst.md"
-  cat notes/dst.md   # 只剩 "src内容";dst 原内容丢失
-  ```
-- **实际结果**: `move` 返回 `completed`,`dst.md` 被覆盖为 src 的内容,`src.md` 消失。backup 只快照了 `src`(targets=[src]+backlinks),**dst 的原始内容从未被备份**。rollback 也无法恢复 dst(P1-1 的 rollback 本身还失效)。→ 不可逆数据丢失。
-- **预期结果**: MOVE 到已存在文件应要么拒绝、要么先备份 dst;`os.rename` 在 Unix 上静默覆盖文件,在 Windows 上报错——行为不一致且危险。
-- **修复建议**: MOVE 前检查 `dst.exists()`;若存在,要么报错要求确认,要么把 dst 纳入 `targets` 一并 backup。建议默认拒绝覆盖。
-
-### P1-3 `config.py show` 在 "Raw config.json on disk" 区段泄露明文 api_key
-- **文件**: `scripts/config.py`
-- **函数**: `cmd_show`(L43 `cfg = load_raw_config()`;L61-62 打印 `json.dumps(cfg,...)`)
-- **复现步骤**:
-  ```
-  python3 scripts/config.py set ai.api_key "sk-PLAINTEXT-KEY-9999"
-  python3 scripts/config.py show | grep -i plaintext
-  ```
-  (实测:输出同时含 `ai.api_key = sk-P…9999`(掩码)和 `"api_key": "sk-PLAINTEXT-KEY-9999"`(明文))
-- **实际结果**: 上一行对 api_key 做了 `mask()`,但紧接着的 "Raw config.json on disk" 把整个 `config.json` 原样打印,api_key 明文泄露。任何能看到 `config.py show` 输出的人(日志、截图、agent 上下文)都拿到完整 key。
-- **预期结果**: 全程不输出明文 secret。raw dump 应对 `ai.api_key` 脱敏。
-- **修复建议**: 打印 raw config 前对 `cfg["ai"]["api_key"]` 做 `mask()` 替换(深拷贝后脱敏再 dump),或删除 raw dump 区段(掩码行已足够)。
+> 注:P0-1 的存在使得 P1-2 的 overwrite 门同样可被绕过(`overwrite_confirmed:true` 自签),但根因归入 P0-1 单一问题,不重复计 P1。
 
 ---
 
-## P2 — 明显缺陷
+## P2 — 明显缺陷(第一轮遗留,本轮确认仍在)
 
-### P2-1 analyze.py / plan.py 在 AI 失败(500/429/超时/非JSON/坏结构/schema失败)时抛未捕获 traceback
-- **文件**: `scripts/analyze.py`、`scripts/plan.py`
-- **函数**: `analyze.main`(L71 `provider.analyze` 未在 try 内)、`plan.main`(L57 `provider.plan` 未在 try 内)
-- **复现步骤**: 用本地 mock server 返回 HTTP 500 / 429 / 非 JSON / `{"no_choices":true}`;运行 `python3 scripts/analyze.py "q"`。
-- **实际结果**: 全部以 `Traceback ... ai.base.AIError: HTTP 500 ...` 结束,退出码 1,stderr 满屏 traceback。仅 `AIUnavailable`(未配置)走 exit 7 的干净 JSON(已验证正常)。plan.py 同样(实测 500 → traceback)。
-- **预期结果**: 所有 `AIError`/`AIOutputError` 捕获为干净 JSON `{"error":"ai_error","message":...}` + 非零退出码,与 `AIUnavailable` 一致。
-- **修复建议**: 两个 `main` 用 try 包住 `provider.analyze/plan`,捕 `AIError` 输出 JSON 并 exit(建议 8)。
+> 以下 7 项与第一轮报告一致,本轮实测确认未修复。描述从简,详见第一轮报告对应条目。
+
+### P2-1 analyze.py / plan.py 在 AI 失败(500/429/非JSON/坏结构/schema失败)时抛未捕获 traceback
+- **文件**: `scripts/analyze.py`、`scripts/plan.py` · **函数**: `analyze.main` / `plan.main`
+- **复现**: mock server 返回 500/429/非JSON/`{"no_choices":1}` → `analyze.py "q"` 全部 traceback exit 1(实测 R2-19)。仅 `AIUnavailable` 走 exit 7 干净。
+- **预期**: 捕 `AIError`/`AIOutputError` → 干净 JSON + 非零退出码。
+- **修复建议**: 两 main 用 try 包住 provider 调用,输出 JSON 错误 exit 8。
 
 ### P2-2 rollback.py 对不存在的 op_id 抛 traceback
-- **文件**: `scripts/rollback.py`
-- **函数**: `rollback`(L34 `history.load` 抛 FileNotFoundError) / `main`(L90-92 只捕 `RollbackError`)
-- **复现步骤**: `python3 scripts/rollback.py op_NONEXISTENT_xxxxxx`
-- **实际结果**: `Traceback (most recent call last): ... FileNotFoundError: No history record ...`,退出码 1。
-- **预期结果**: 干净 JSON 错误 `{"error":"not_found",...}`,exit 5。
-- **修复建议**: `main` 增捕 `FileNotFoundError`;或用 `_run` 风格统一错误映射。
+- **文件**: `scripts/rollback.py` · **函数**: `rollback`(L116 `history.load`) / `main`(L177-181 只捕 `RollbackError`)
+- **复现**: `rollback.py op_NONEXISTENT_xyz` → traceback,exit 120(实测 R2-14)。
+- **预期**: 干净 JSON `{"error":"not_found"}` exit 5。
+- **修复建议**: `main` 增捕 `FileNotFoundError`。
 
-### P2-3 CRLF 行尾被静默吞掉(read_text universal newlines)
-- **文件**: `scripts/execute.py`(`_build_decision_from_args` 读 `--content-file`)、`scripts/frontmatter.py`(`split_frontmatter`/`ensure_frontmatter`)、`scripts/backup.py`/`diff.py` 等所有 `read_text`
-- **函数**: `Path.read_text(encoding="utf-8")`(默认 universal newlines,`\r\n`→`\n`)
-- **复现步骤**: `printf 'a\r\nb\r\n' > /tmp/crlf.md`;`execute.py create "notes/c.md" --content-file /tmp/crlf.md`;检查 vault 内文件 `\r` 字节数。
-- **实际结果**: 原文件 2 个 `\r`,vault 内 0 个。CRLF 在读入时被转成 LF,写出后丢失。Windows Obsidian 笔记经任何 update/merge/create-file 后被静默归一化,可能产生整文件 diff。
-- **预期结果**: 保留原始行尾(至少对 `--content-file` 字节精确路径应 `read_bytes` 或 `newline=''`)。
-- **修复建议**: `--content-file` 与文件读写改用 `read_text(..., newline='')` 或 `read_bytes().decode()`;frontmatter 正则已兼容 `\r?\n`,写出时保留读入的行尾风格。
+### P2-3 CRLF 行尾被静默吞掉
+- **文件**: `scripts/execute.py`/`frontmatter.py`/`backup.py` 等 `read_text` · **函数**: `Path.read_text` universal newlines
+- **复现**: `printf 'a\r\nb\r\n'` → `--content-file` create → vault 内 `\r` 计数 0(实测 R2-17)。
+- **预期**: `--content-file` 字节精确保留行尾。
+- **修复建议**: `--content-file` 与文件读写用 `read_text(newline='')` 或 `read_bytes().decode()`。
 
-### P2-4 CREATE 静默覆盖已存在笔记(policy 声明 CREATE 无需确认)
-- **文件**: `scripts/execute.py`(`_write_create`)、`scripts/policy.py`(CREATE `(False, False, ...)`)
-- **复现步骤**: 连续两次 `execute.py create "notes/x.md" --content ...` 不同内容。
-- **实际结果**: 第二次 `before_hash` 非空(说明文件已存在),但仍直接覆盖,无确认。原内容仅存于 backup,用户未必知晓。
-- **预期结果**: CREATE 目标已存在时应改为 UPDATE 语义(需确认)或拒绝,至少提示。
-- **修复建议**: `_write_create` 检测 `target.exists()` 时要求确认或改走 UPDATE 路径。
+### P2-4 CREATE 静默覆盖已存在笔记
+- **文件**: `scripts/execute.py`(`_write_create`)、`scripts/policy.py`(CREATE 无需确认)
+- **复现**: 连续两次 `create "notes/x.md"` 不同内容 → 第二次直接覆盖。
+- **预期**: 目标已存在时走 UPDATE 语义(需确认)或拒绝。
+- **修复建议**: `_write_create` 检测 `target.exists()` 时要求确认或改 UPDATE。
 
 ### P2-5 CRUD / read 未在代码层 gate `is_vault_configured()`
 - **文件**: `scripts/execute.py`、`scripts/vault.py`
-- **函数**: `cmd_read`/`cmd_search`/`_build_decision_from_args`(均直接用 `vault.resolve` → `get_vault_path` → DEFAULT_VAULT 回退)
-- **复现步骤**: 未设 vault_path 直接 `execute.py read "x.md"`。
-- **实际结果**: 静默回退到 `~/Documents/Obsidian Vault`(DEFAULT_VAULT)操作,违反 SKILL.md L91-94 "unset means stop and ask"。
-- **预期结果**: vault 未配置时代码层拒绝执行并提示配置。
-- **修复建议**: `main` 入口对所有写/读操作先 `config_store.is_vault_configured()` 检查,未配置 exit 非零并报错。
+- **复现**: 未设 vault_path 直接 `execute.py read "x.md"` → 静默回退 DEFAULT_VAULT。
+- **预期**: 未配置时代码层拒绝。
+- **修复建议**: `main` 入口先 `is_vault_configured()` 检查。
 
-### P2-6 diff.py `--content` 不解码 `\n`,与 execute.py 写入不一致(差异不可信)
-- **文件**: `scripts/diff.py`
-- **函数**: `main`(L83 `proposed = args.content or ""` 未调 `decode_escapes`)
-- **复现步骤**: `execute.py create "notes/x.md" --content "a\nb"`;`diff.py "notes/x.md" --content "a\nb"`。
-- **实际结果**: execute 写入真换行,但 diff 展示字面 `\n`,用户审核的差异与实际写入不符。(两阶段流程经 `--decision` 时因 plan.py 已解码而掩盖此问题。)
-- **预期结果**: diff 必须忠实反映 execute 将写入的内容。
-- **修复建议**: diff.py `--content` 路径同样调 `decode_escapes`。
+### P2-6 diff.py `--content` 不解码 `\n`,与 execute 写入不一致
+- **文件**: `scripts/diff.py` · **函数**: `main`(L83)
+- **复现**: execute 写真换行,diff 展示字面 `\n`。
+- **修复建议**: diff.py `--content` 同样调 `decode_escapes`。
 
-### P2-7 MERGE 不刷新 survivor frontmatter(updated/summary/outline 过时)
+### P2-7 MERGE 不刷新 survivor frontmatter(updated/summary 过时)
 - **文件**: `scripts/execute.py`(`_mutate` MERGE 分支)
-- **复现步骤**: `execute.py merge "notes/abs.md" "notes/surv.md"`;查看 surv.md frontmatter。
-- **实际结果**: `updated` 保留 survivor 旧值(本次测试因同日未暴露),`summary` 仍为旧 summary,未反映合并。
-- **预期结果**: 合并后 `updated` 刷为当天,并可合并 change_summary。
-- **修复建议**: MERGE 写回前调 `fm.ensure_frontmatter(merged, fm.build_frontmatter(updated=today(), ...))`。
+- **复现**: `merge abs surv` → surv `updated`/`summary` 仍为旧值。
+- **修复建议**: MERGE 写回前调 `fm.ensure_frontmatter(..., updated=today())`。
 
 ---
 
-## P3 — 优化问题
+## P3 — 优化问题(第一轮遗留,本轮确认仍在)
 
-### P3-1 无 LICENSE 文件;README 无 license / attribution 区段
-- **文件**: 仓库根(无 LICENSE)、`README.md`
-- **修复建议**: 添加 LICENSE 文件并明确上游 Obsidian 仅作链接引用(当前已链接 obsidian.md,可接受)。
+> 8 项与第一轮一致:无 LICENSE(P3-1)、无测试/ruff/CI(P3-2)、`.gitignore` 缺 `.claude/`/`.pytest_cache`/`.ruff_cache`/`.egg-info` 等(P3-3)、`ai/_http.py` `env_or` 死代码(P3-4)、`rollback.py` `json` 未顶部导入(P3-5)、`ensure_frontmatter` `lstrip("\n")` 丢起始空行(P3-6)、`frontmatter.py` stdlib 回退解析器能力有限(P3-7)、AI 层 "never touches filesystem" 与 `import config_store` 措辞矛盾(P3-8)。本轮无新增 P3。
 
-### P3-2 无测试 / 无 ruff / 无 CI 静态检查
-- **文件**: 无 `tests/`、无 `pyproject.toml`/`ruff.toml`/`pytest.ini`
-- **修复建议**: 至少为 hash 检查、rollback、policy、frontmatter、`\n` 解码加单元测试;配置 ruff + CI。
-
-### P3-3 `.gitignore` 缺项
-- **文件**: `.gitignore`
-- **实际结果**: 已覆盖 `config.json`/`.env`/`__pycache__/`/`*.pyc`/`.DS_Store`。缺 `.pytest_cache/`、`.ruff_cache/`、`*.pyo`、`*.egg-info/`、`.vscode/`、`.idea/`、`.claude/`(本地有 `.claude/settings.local.json`)。
-- **修复建议**: 补齐上述条目。
-
-### P3-4 `ai/_http.py` `env_or()` 死代码
-- **文件**: `scripts/ai/_http.py`(L117)
-- **修复建议**: 删除未使用函数。
-
-### P3-5 `rollback.py` `json` 未顶部导入,`json_dumps` 定义在使用之后
-- **文件**: `scripts/rollback.py`(L80 定义,L49/L95 使用)
-- **实际结果**: 运行时正常(模块级函数),但风格脆弱。
-- **修复建议**: 顶部 `import json`,删除局部 import。
-
-### P3-6 `ensure_frontmatter` 的 `body.lstrip("\n")` 丢掉正文起始的空行
-- **文件**: `scripts/frontmatter.py`(L191)
-- **修复建议**: 仅 strip frontmatter 与 body 之间的分隔换行,不剥离用户有意保留的起始空行。
-
-### P3-7 `frontmatter.py` stdlib 回退解析器能力有限
-- **文件**: `scripts/frontmatter.py`(`_stdlib_parse`/`_stdlib_dump`)
-- **实际结果**: 不支持多行字符串、嵌套、复杂引号;PyYAML 在场时无问题,缺失时边界笔记可能解析异常。
-- **修复建议**: 文档明确"建议安装 PyYAML";或在 stdlib 路径对无法解析的行原样保留。
-
-### P3-8 AI 层"never touches filesystem"声明与 `openai_compatible.py → config_store` 矛盾
-- **文件**: `scripts/ai/openai_compatible.py`(L21 `import config_store`)、`README.md` L11
-- **实际结果**: AI 包通过 config_store 读取 config.json(文件 I/O),与 README "pure LLM compute; never touches your files" 严格矛盾(虽只读 config、非 vault 笔记)。
-- **修复建议**: 修正措辞为"never touches the vault";或由调用方注入 config 值,使 AI 包不直接 import config_store。
-
-> 另注(未单列):`find_backlink_files` 按 basename 匹配,同名不同目录的笔记会互相影响(边界);`iter_vault_notes` 标注 `Iterable[Path]` 但返回 `list`(类型小不符);`plan._validate_plan` 未按 action 校验必填字段(后续在 execute 兜底);rollback 对半失败 mutation(after_hash=None)的 drift 检查会误拒(需 --force)。均属 P3 边界。
+> 本轮额外观察(不单列,归 P3 边界):`rollback._rollback_move_rename` 依赖 `extra` 中的 `src`/`dst`/`dst_existed`/`backlink_files` 键,若 history 文件被手工编辑或来自旧版(第一轮修复前)记录,会 `KeyError` 走 catch-all traceback;建议对缺失键降级到通用 restore 并提示。
 
 ---
 
-## 已验证正常的关键能力(回归通过)
+## 第一轮 P0/P1 修复回归结果(实测)
 
-| 能力 | 结果 |
-|------|------|
-| read / search / create / append / update | ✓ 正常 |
-| `\n` 转义解码(单/双引号 `--content`) | ✓ 真换行写入,中文/Emoji/表格/wikilink 正确 |
-| `--content-file` 字节精确(代码块 `r"\n"` 保留) | ✓ |
-| rename backlink `[[old]]→[[new]]` 重写 | ✓ |
-| MERGE 不再产生双 frontmatter(此前已修) | ✓ 单 frontmatter 块 |
-| hash 双检查:prepare→用户手改→apply ABORT | ✓ 用户修改保留(T16) |
-| CREATE 竞态(prepare 后文件被创建)→ ABORT | ✓ (T31) |
-| backup 失败(只读目录)→ 原文件未被修改 | ✓ 干净 `internal_error` JSON(T30) |
-| V1→V2→rollback→V1(UPDATE) | ✓ (T12) |
-| 路径穿越 `../` / 绝对路径 / symlink→vault 外 | ✓ 全部被 `vault.resolve` 拦截(T20-T23),`/etc/passwd` 未被改 |
-| AI schema 拒绝非法 action(如 `NUKE`) | ✓ `AIOutputError`(T24/plan) |
-| AI 未配置 → exit 7 干净降级 | ✓ |
-| SSL 验证未关闭(系统 keychain + certifi) | ✓ 代码审查 |
-| `compileall scripts/` | ✓ 通过 |
-| git 未跟踪 `__pycache__`/`config.json`/`.env` | ✓ |
+| 第一轮问题 | 回归测试 | 结果 |
+|------------|----------|------|
+| P0-1 确认门 | R2-1: delete/move/rename/merge 未确认 → exit 8 | ✓ 拒绝,文件仍在 |
+| P0-1 AI `requires_confirmation=false` | R2-3: apply 带 `requires_confirmation:false`(无 confirmed) | ✓ exit 8,文件仍在 |
+| P0-1 合法确认流 | R2-2: prepare→加 confirmed:true→apply | ✓ 执行 |
+| P0-1 CRUD `--confirmed` | R2-2/R2-7 等 | ✓ 执行 |
+| **P0-1 AI 自签 confirmed** | **R2-4/R2-5/R2-20b: apply 带 `confirmed:true`(AI 可注入)** | **✗ 绕过,文件被删/移/合并** |
+| **P0-1 字符串 truthy** | **R2-26: `confirmed:"false"`** | **✗ 绕过** |
+| P1-1 MOVE rollback(目标不存在) | R2-7 | ✓ src 恢复,dst 消失,无孤儿,drift=0 |
+| P1-1 MOVE 进目录 → rollback | R2-8 | ✓ 恢复,无孤儿 |
+| P1-1 RENAME rollback + backlink | R2-9 | ✓ `[[renamed]]`→`[[orig]]`,无孤儿 |
+| P1-1 MOVE overwrite → rollback 双向 | R2-10 | ✓ src/dst 各恢复原内容 |
+| P1-1 MERGE rollback | R2-11 | ✓ absorbed 恢复,survivor 回原状,无残留 |
+| P1-2 MOVE overwrite 默认拒绝 | (第一轮 R10,本轮 R2-6 对照) | ✓ exit 9(无 attestation 时) |
+| P1-2 overwrite 双向 backup | R2-10 | ✓ backup 含 src+dst |
+| P1-3 config show 无明文 key | R2-21 | ✓ 全路径无明文 |
+| 并发修改保护 | R2-12: prepare→手改→apply | ✓ hash_mismatch abort,用户修改保留 |
+| backup 失败不污染原文件 | R2-13: 只读 backups 目录 | ✓ internal_error,原文件未改 |
+| rollback 链 V1→V2→V3→V2→V1 | R2-23 | ✓ drift=0,逐级恢复 |
+| DELETE rollback 恢复 | R2-24 | ✓ 文件恢复 |
+| prepare 无写副作用 | R2-25(字节级复检) | ✓ hash 不变 |
+| 多行 `\n`/中文/emoji/表格/wikilink/引号/反斜杠 | R2-15 | ✓ 字面 `\n` 计数 0 |
+| `--content-file` 字节精确(代码块 `r"\n"`) | R2-16 | ✓ 保留 |
+| 路径穿越/绝对路径/symlink | R2-18 | ✓ 全部 vault_error |
+| AI schema 拒绝非法 action(NUKE) | R2-20 | ✓ 拒绝(但以 traceback 呈现,P2-1) |
+| `compileall scripts/` | R2-22 | ✓ 通过 |
 
-> **UNVERIFIED**: 真实 DeepSeek/Qwen/Doubao 端到端连通性(无可用真实 key,仅用 mock 验证协议与错误路径);`certifi` 缺失时 macOS 系统 keychain 加载的实际表现(环境已装 certifi)。
+---
+
+## 第 8 类:代码与发布质量(本轮实测)
+
+| 项 | 结果 |
+|----|------|
+| `python3 -m compileall scripts/` | ✓ 通过 |
+| pytest | ✗ 未安装(项目无测试文件) |
+| ruff | ✗ 未安装(项目未配置) |
+| git 跟踪 `__pycache__`/`*.pyc`/`config.json`/`.env`/`.obsidian-ai` | ✓ 均未跟踪 |
+| `.DS_Store` 被跟踪? | ✓ 未跟踪(工作树存在但 gitignore 覆盖) |
+| `.gitignore` 覆盖 `.claude/`/`.pytest_cache`/`.ruff_cache`/`.egg-info` | ✗ 未覆盖(P3-3) |
+| LICENSE 文件 | ✗ 无(P3-1) |
+| README 上游 attribution | Obsidian 仅链接引用,可接受 |
+
+---
+
+## 已验证正常的关键能力(第二轮回归通过)
+
+CRUD 基础(read/search/create/append/update)、`\n` 转义解码、`--content-file` 字节精确、MERGE 无双 frontmatter、hash 双检查并发保护、backup 失败保护、MOVE/RENAME/MERGE/UPDATE/DELETE 的 rollback(含 overwrite 双向、backlink 回滚、rollback 链)、路径穿越/绝对路径/symlink 防护、AI schema 拒绝非法 action、config key 脱敏、prepare 无副作用。
+
+> **UNVERIFIED**: 真实 DeepSeek/Qwen/Doubao 端到端连通性(无可用真实 key,仅 mock 验证协议与错误路径);`certifi` 缺失时 macOS 系统 keychain 加载的实际表现。
 
 ---
 
 ## 结论
 
-**NOT READY**。核心读写与 hash/backup/穿越防护机制扎实,但存在 1 个 P0(确认门未在代码层强制,直接违背产品核心安全主张)与 3 个 P1(move/rename rollback 失效、MOVE 覆盖致不可逆数据丢失、api_key 明文泄露)。修复 P0 + P1 后建议再走一轮回归(重点覆盖 P1-1 的 rollback 矩阵:CREATE/UPDATE/MOVE/RENAME/MERGE/DELETE 各做 V1→V2→rollback→V1)方可 RELEASE。
+**NOT READY**。第一轮修复在机制层(hash/backup/rollback/key 脱敏)扎实有效,但 P0-1 的安全设计存在根本缺陷:`confirmed`/`overwrite_confirmed` 与 AI 决策同处一个 JSON 且 schema 不过滤,AI 可自签 attestation 绕过全部高风险确认门(含字符串 truthy 变体)。这使第一轮"defense-in-depth against LLM"的核心承诺落空。P2(7)/P3(8) 全部遗留。
+
+**第二轮新增 P0:1(含 2 变体)。** 必须修复 P0-1(建议方向:plan.py schema 剥离 attestation 字段 + apply 严格布尔校验,或改走 CLI 显式标志/签名 token 通道)后方可进入第三轮。同时建议把 P2-1/P2-2(错误处理 traceback)纳入下一轮,它们直接影响安全操作的可用性与可观测性。
 
 ---
 
-## 附录:第一轮修复回归结果(2026-08-08)
+## 附录 B:第二轮修复回归结果(2026-08-08)
 
-> 原始审计结论保持不变。本节仅记录 P0-1 / P1-1 / P1-2 / P1-3 的修复与回归。
-> 未修改 SKILL.md / README.md,未增加新功能,未顺便修 P2/P3。
+> 原始第二轮审计结论保持不变。本节记录 P0-1(attestation 自签绕过)的修复与回归。
+> 修复方案:经选择采用 **schema 剥离 + 严格布尔**(plan.py 剥离 AI 产出的 attestation 字段 + execute.py gate 改 `is True`)。未修改 SKILL.md / README.md,未增加新功能,未碰 P2/P3。
 
-### 修改的文件(3 个)
+### 修改的文件(2 个)
 
 | 文件 | 改动 |
 |------|------|
-| `scripts/execute.py` | P0-1 确认门(`_enforce_confirmation_gate` + `ConfirmationRequiredError`,exit 8);P1-2 overwrite 门(`_enforce_overwrite_gate` + `OverwriteError`,exit 9);P1-1 `_resolve_targets` 返回 `dst_existed` 并把已存在的 dst 纳入 backup/hash 目标;`apply_decision` 重构 history 记录(新增 `_history_record`,MOVE/RENAME 记 `target_files=[dst]+backlinks` + `extra={src,dst,dst_existed,backlink_files}`);CRUD 子命令新增 `--confirmed` / `--overwrite-confirmed` |
-| `scripts/rollback.py` | P1-1 新增 `_rollback_move_rename`:精确反向移动(从 backup 还原 src、按 `dst_existed` 还原/删除 dst、还原 backlink 文件),`rollback()` 对 MOVE/RENAME 分流到该路径 |
-| `scripts/config.py` | P1-3 `cmd_show` 的 "Raw config.json on disk" 区段经 `_mask_secrets` 脱敏后再输出 |
+| `scripts/ai/base.py` | `_validate_plan` 末尾剥离 `confirmed` / `overwrite_confirmed` / `requires_confirmation` 三个 attestation 字段——AI 产出必经此 choke point,故 AI 永无法自签 |
+| `scripts/execute.py` | `_enforce_confirmation_gate` 与 `_enforce_overwrite_gate` 由 truthy 判断改为严格布尔 `is not True`,关闭字符串/数字/列表等非布尔绕过 |
 
-### 每个 P0/P1 的修复方式
+### P0-1 修复方式
 
-- **P0-1 强制确认门**:高风险 action(DELETE/MOVE/RENAME/MERGE)在 `apply_decision` 最开头(路径解析之前)过 `_enforce_confirmation_gate`;仅认 `decision["confirmed"]`(Layer-1 在获得用户真实同意后写入的 attestation),**完全不读** AI 的 `requires_confirmation`。缺失则抛 `ConfirmationRequiredError` → exit 8,不执行任何路径解析/hash/backup/写操作。CRUD 子命令对应 `--confirmed`;`apply --decision` 对应 `confirmed:true`。
-- **P1-1 MOVE/RENAME rollback**:`_resolve_targets` 把已存在的 dst 纳入 backup 目标;`_history_record` 让 history 记录 post-op 位置 `target_files=[dst]+backlinks` + `extra={src,dst,dst_existed,backlink_files,old_name,new_name}`,drift 检查因此对齐 dst(不再因 src 消失误判 drift)。`rollback._rollback_move_rename` 从 backup 还原 src、按 `dst_existed` 还原 dst 原内容或删除 dst、还原 backlink 文件(逆转 `[[new]]→[[old]]`)。不依赖 `--force`。
-- **P1-2 MOVE 覆盖**:`_enforce_overwrite_gate` 在 dst 已存在且未带 `overwrite_confirmed` 时抛 `OverwriteError` → exit 9,默认拒绝覆盖。带 `overwrite_confirmed` 时:dst 纳入 backup + hash 检查,history 同时记录 src+dst,rollback 双向恢复。
-- **P1-3 API Key 泄露**:`cmd_show` 末尾 raw dump 经 `_mask_secrets`(深拷贝 + `config_store.mask`)脱敏;`get`/`set`/`test` 原本已掩码;实测 `show`/`get`/`test` 错误信息/history/vault 全路径无明文 key。
+- **AI 自签链关闭**:`plan.py` 的 `_validate_plan` 在 AI 决策流出 Layer 2 之前删除 attestation 字段。由于 AI 产出在两阶段流程中必经 plan.py,AI 无法携带 `confirmed`/`overwrite_confirmed` 进入 apply。Layer-1 直接 `apply --decision '{"confirmed":true}'`(严格布尔)仍可注入 attestation——这是可信通道,符合威胁模型(AI 是对手,Layer-1 可信)。
+- **字符串 truthy 变体关闭**:gate 改 `decision.get("confirmed") is not True`,非布尔值(`"false"`/`"yes"`/`"true"`/`1`/`[true]`)全部拒绝。`overwrite_confirmed` 同理。
 
-### 跑的测试与结果
+### 回归测试(隔离 /tmp vault,实测)
 
-隔离 `/tmp` vault(env `OBSIDIAN_AI_SKILL_VAULT_PATH`),未污染真实 vault/config.json。`python3 -m compileall scripts/` ✓ 通过。无 pytest/ruff 配置(项目无测试文件)。
-
-**P0/P1 必测项(全部通过):**
+`python3 -m compileall scripts/` ✓ 通过。无 pytest/ruff。
 
 | # | 测试 | 结果 |
 |---|------|------|
-| R1 | `delete` 未确认 | ✓ exit 8 `confirmation_required`,文件仍在 |
-| R2 | `move` 未确认 | ✓ exit 8,源仍在 |
-| R3 | `rename` 未确认 | ✓ exit 8,源仍在 |
-| R4 | `merge` 未确认 | ✓ exit 8,absorbed 仍在 |
-| R5 | `apply --decision '{"action":"DELETE","requires_confirmation":false}'` | ✓ exit 8,文件仍在 —— AI 的 `requires_confirmation` 未能绕过 |
-| R6 | `delete --confirmed`(合法流) | ✓ completed |
-| R7 | `apply --decision '{"action":"DELETE","confirmed":true}'` | ✓ completed |
-| R8 | MOVE → rollback(目标不存在) | ✓ src 恢复 V1,dst 消失,无孤儿,drift=0 |
-| R9 | RENAME → rollback + backlink 回滚 | ✓ `[[renamed]]`→`[[orig]]`,src 恢复,renamed.md 消失,drift=0 |
-| R10 | MOVE → 已存在目标(无 overwrite-confirmed) | ✓ exit 9 `overwrite_refused`,dst 原内容未动,src 未移动 |
-| R11 | MOVE → 已存在目标 → `--overwrite-confirmed` → rollback | ✓ backup 同时含 src+dst;rollback 后 src=src内容、dst=dst原始内容,双方恢复,drift=0 |
-| R12-R14 | `config.py show` / `get` / `test` 错误信息 / history / vault | ✓ 全路径无明文 api_key |
+| F1 | AI 自签 `confirmed:true` 经 plan.py → apply(主攻击链) | ✓ plan 产出已剥离 confirmed;apply exit 8 `confirmation_required`;victim 保留 |
+| F2 | `confirmed:"false"` / `"yes"` / `"true"` / `"0"` / `1` / `[true]` | ✓ 全部 exit 8(严格布尔生效) |
+| F3 | 合法 Layer-1 `apply --decision '{"confirmed":true}'` | ✓ completed(可信通道可用) |
+| F4 | CRUD `--confirmed`(`d["confirmed"]=True`) | ✓ completed |
+| F5 | `overwrite_confirmed:"true"`(字符串)拒绝;`overwrite_confirmed:true`(布尔)放行 | ✓ 字符串 exit 9,布尔 completed |
+| F6 | AI 自签 MOVE(含 `overwrite_confirmed`)经 plan.py | ✓ 剥离 + exit 8,文件未动 |
+| F7 | MOVE rollback 回归 | ✓ drift=0,src 恢复,无孤儿 |
+| F8 | `\n` 解码 / 多行表格emoji / 并发 hash 保护 / 路径穿越 | ✓ 字面 `\n`=0;hash_mismatch abort;`vault_error` |
 
-**回归项(确保未破坏既有功能,全部通过):**
+### 修复后状态
 
-| # | 测试 | 结果 |
-|---|------|------|
-| RG1 | create/append/update/read/search + `\n` 解码 + 中文/emoji/表格/wikilink | ✓ 字面 `\n` 计数 0 |
-| RG2 | MERGE 无双 frontmatter | ✓ 单 frontmatter 块 |
-| RG3 | MERGE rollback | ✓ absorbed 恢复,survivor 回到原内容,drift=0 |
-| RG4b | UPDATE rollback(V1→V2→V1) | ✓ drift=0,内容恢复 V1 |
-| RG5 | 并发修改:prepare→用户手改→apply | ✓ `hash_mismatch` abort,用户手改保留 |
-| RG6 | 路径穿越 `../` / 绝对路径 / symlink→vault 外 | ✓ 全部 `vault_error` |
-| RG7 | backup 失败(只读目录)→原文件 | ✓ `internal_error`,原文件未改 |
-| RG8 | 非高风险 action(CREATE/APPEND)经 apply 不需 confirmed | ✓ 未被误拦 |
-| RG9 | AI schema 拒绝非法 action `NUKE` | ✓ `action 'NUKE' not in allowed`(注:plan.py 仍以 traceback 呈现,属既有 P2-1,本轮未修) |
-| RG10 | 两阶段 CREATE 全流程(prepare→apply) | ✓ completed |
+- **P0:0**(原 P0-1 及两变体全部修复并通过实测)。
+- **P1:0**。
+- **P2(7)/ P3(8)**:第一轮遗留,本轮未动,保持原结论。
+- **剩余建议下一轮处理**:P2-1(analyze/plan AI 失败 traceback)、P2-2(rollback bad op_id traceback)——直接影响安全操作可用性;以及 SKILL.md 文档与 `confirmed`/`--confirmed` 的同步(本轮按惯例未改 SKILL.md)。
 
-### 是否还有 P0/P1
+### 建议进入第三轮审计
 
-**无。** 本轮范围内的 P0-1 / P1-1 / P1-2 / P1-3 全部修复并通过实测。P2(7 项)/ P3(8 项)未动,保持原结论。
-
-### 设计层面的说明(未扩大范围)
-
-- `confirmed` / `overwrite_confirmed` 是 Layer-1(可信 Agent)在获得用户真实同意后写入决策的 attestation,而非来自 LLM(plan.py 产出决策时不带此字段)。这提供了对 LLM 的 defense-in-depth:AI 的 `requires_confirmation` 被完全忽略,一个仅含 AI 决策的 `apply --decision` 无法执行高风险动作。它不(也无法)防御恶意 Agent 本身——Agent 是可信编排层,这是既有设计前提。
-- **文档缺口(已知的、本轮指令禁止修改)**:SKILL.md 当前记录的高风险调用示例(如 `execute.py delete "notes/Foo.md"`、`execute.py apply --decision '<json>'`)未含 `--confirmed` / `confirmed:true`。修复后这些示例字面执行会被 exit 8 拒绝。SKILL.md 需在后续轮次补上确认参数说明(本轮按指令未改 SKILL.md)。这不影响代码层安全,仅影响文档与代码的同步。
-
-### 是否建议进入第二轮审计
-
-**建议。** 重点关注:(1) MOVE/RENAME rollback 在更多边界下的表现(同名 backlink 自引用、MOVE 进目录后回滚、`--force` 下 drift 语义);(2) `confirmed` attestation 在完整两阶段流程中的注入点是否需要由 `policy.py` 签发以进一步收紧;(3) P2/P3 是否纳入第二轮修复范围;(4) SKILL.md 文档与新增 `--confirmed`/`--overwrite-confirmed` 的同步。
+是。P0 已清零,核心安全主张(AI 不能自签确认、不能直接控制文件系统)现在在代码层落实。第三轮重点:验证 schema 剥离在更多 AI 输出形态下的稳健性(嵌套、大小写、额外伪装字段)、P2-1/P2-2 是否纳入修复、SKILL.md 文档同步、以及 P2/P3 的处置范围。

@@ -128,6 +128,17 @@ class OverwriteError(Exception):
     overwrite consent (P1-2). Refuses to clobber the destination."""
 
 
+class TargetNotFoundError(Exception):
+    """Raised when UPDATE/APPEND targets a file that does not exist (P0).
+
+    UPDATE means "modify an existing note"; APPEND means "append to an existing
+    note". Both silently degraded to creating a new file when the target was
+    missing — violating the user's intent (they said "change X", X didn't exist,
+    a new X got created). This also bypassed the CREATE overwrite gate. Refuse
+    instead, and tell the user to use CREATE if they want a new note.
+    """
+
+
 # High-risk actions that also rewrite backlinks / delete files. Used to label
 # errors and decide whether to treat an unknown action as high-risk. The set of
 # actions that REQUIRE confirmation is owned by ``policy.RULES`` (single source
@@ -198,6 +209,23 @@ def _enforce_create_overwrite_gate(action: str, decision: dict, target_existed: 
             "existing note's content). Re-run with 'confirmed: true' (strict boolean) "
             "in the decision JSON (apply) or --confirmed (CRUD) AFTER obtaining "
             "explicit user consent, or use UPDATE instead."
+        )
+
+
+def _enforce_target_exists_gate(action: str, target_existed: bool) -> None:
+    """P0: UPDATE/APPEND must only modify an EXISTING note. Silently creating a
+    new file when the user said "change X" (but X didn't exist) violates intent
+    and bypasses the CREATE overwrite gate. Refuse; tell the user to use CREATE
+    for a new note instead. MERGE's absorbed/survivor existence is checked in
+    ``_resolve_targets`` semantics (both must resolve; the absorbed must exist).
+    """
+    if action not in ("UPDATE", "APPEND"):
+        return
+    if not target_existed:
+        raise TargetNotFoundError(
+            f"{action} target does not exist. {action} only modifies an existing "
+            f"note; it will not create one. If you want a new note, use CREATE "
+            f"(and pass --confirmed / 'confirmed: true' if the path is occupied)."
         )
 
 
@@ -419,6 +447,9 @@ def apply_decision(decision: dict) -> dict:
 
     # ---- P2-4: refuse CREATE onto an existing file without explicit consent ----
     _enforce_create_overwrite_gate(action, decision, targets[0].exists() if targets else False)
+
+    # ---- P0: refuse UPDATE/APPEND onto a non-existent file (no silent create) ----
+    _enforce_target_exists_gate(action, targets[0].exists() if targets else False)
 
     # ---- Hash Check 1 ----
     if "_before_hash" in decision:
@@ -670,6 +701,8 @@ def _run(fn, *a, **kw):
         return {"error": "confirmation_required", "message": str(e)}, 8
     except OverwriteError as e:
         return {"error": "overwrite_refused", "message": str(e)}, 9
+    except TargetNotFoundError as e:
+        return {"error": "target_not_found", "message": str(e)}, 5
     except HashMismatchError as e:
         return {"error": "hash_mismatch", "message": str(e)}, 3
     except vault.VaultError as e:

@@ -141,14 +141,16 @@ python3 scripts/execute.py create "notes/Foo.md" --content "..." --summary "..."
 # if notes/Foo.md already exists → exit 8; re-run with --confirmed (or use UPDATE)
 ```
 
-**Modify existing data — ALWAYS requires `--confirmed`.** APPEND/UPDATE/DELETE/
-MOVE/RENAME/MERGE all mutate existing notes. You must obtain the user's explicit
-verbal consent FIRST, then pass `--confirmed` (which attests that consent). If
-you run these without `--confirmed` the executor refuses (exit 8) and writes
-nothing — this is a code-layer hard gate, not a suggestion:
+**Modify existing data — ALWAYS requires `--confirmed`, and the target must EXIST.**
+APPEND/UPDATE/DELETE/MOVE/RENAME/MERGE all mutate existing notes. You must obtain
+the user's explicit verbal consent FIRST, then pass `--confirmed` (which attests
+that consent). If you run these without `--confirmed` the executor refuses
+(exit 8) and writes nothing — this is a code-layer hard gate, not a suggestion.
+APPEND/UPDATE additionally require the target to already exist — they will NOT
+silently create a new file (exit 5 `target_not_found`); use CREATE for a new note:
 ```
-python3 scripts/execute.py append  "notes/Foo.md" --content "..." --confirmed
-python3 scripts/execute.py update  "notes/Foo.md" --content "..." --summary "..." --confirmed
+python3 scripts/execute.py append  "notes/Foo.md" --content "..." --confirmed   # Foo.md must exist
+python3 scripts/execute.py update  "notes/Foo.md" --content "..." --summary "..." --confirmed   # Foo.md must exist
 python3 scripts/execute.py delete  "notes/Foo.md" --confirmed
 python3 scripts/execute.py move    "notes/Foo.md" "archive/Foo.md" --confirmed
 python3 scripts/execute.py rename  "notes/Foo.md" "FooRenamed" --confirmed
@@ -252,7 +254,7 @@ subcommand passes `--confirmed`. The gate reads `policy.needs_user_confirmation`
 |--------|--------------|-------|
 | `READ`, `SEARCH` | auto | read-only |
 | `CREATE` | **only if target does NOT exist** | target exists → exit 8, needs `--confirmed` (prevents silent overwrite) |
-| `APPEND`, `UPDATE` | **must confirm** | modifies existing note |
+| `APPEND`, `UPDATE` | **must confirm; target must EXIST** | modifies an existing note; target missing → exit 5 `target_not_found` (will NOT silently create — use CREATE for a new note) |
 | `MERGE`, `MOVE`, `RENAME`, `DELETE` | **must confirm** | high-risk, human-in-the-loop |
 | `NO_CHANGE` | auto | no mutation |
 

@@ -31,6 +31,7 @@ import execute  # noqa: E402
 import vault  # noqa: E402
 from ai import router  # noqa: E402
 from ai.base import AIError, AIUnavailable  # noqa: E402
+from util import read_text_preserve  # noqa: E402
 
 
 def gather_candidates(search_queries: list, top: int) -> list:
@@ -49,7 +50,7 @@ def gather_candidates(search_queries: list, top: int) -> list:
     for r in ranked:
         p = vault.vault_root() / r["path"]
         try:
-            body = p.read_text(encoding="utf-8")
+            body = read_text_preserve(p)  # P2-3: preserve line endings
         except Exception:
             body = ""
         out.append({"path": r["path"], "score": r["score"], "body": body})

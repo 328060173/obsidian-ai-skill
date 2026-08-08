@@ -29,11 +29,12 @@ from pathlib import Path
 from typing import Any, Iterable, List, Tuple
 
 import backup
+import config_store
 import frontmatter as fm
 import history
 import policy
 import vault
-from util import decode_escapes, ensure_dir, gen_operation_id, sha256_file
+from util import decode_escapes, ensure_dir, gen_operation_id, read_text_preserve, sha256_file, write_text_preserve
 
 # --------------------------------------------------------------------------- #
 # Backlink helpers (Obsidian [[wikilinks]])
@@ -63,7 +64,7 @@ def find_backlink_files(name: str) -> List[Path]:
     target = name.strip()
     for p in iter_vault_notes():
         try:
-            text = p.read_text(encoding="utf-8")
+            text = read_text_preserve(p)
         except Exception:
             continue
         for m in WIKILINK_RE.finditer(text):
@@ -81,7 +82,7 @@ def rewrite_backlinks(files: Iterable[Path], old_name: str, new_name: str) -> Li
         return changed
     for p in files:
         try:
-            text = p.read_text(encoding="utf-8")
+            text = read_text_preserve(p)
         except Exception:
             continue
 
@@ -92,7 +93,7 @@ def rewrite_backlinks(files: Iterable[Path], old_name: str, new_name: str) -> Li
 
         new_text = WIKILINK_RE.sub(_sub, text)
         if new_text != text:
-            p.write_text(new_text, encoding="utf-8")
+            write_text_preserve(p, new_text)
             changed.append(p)
     return changed
 
@@ -172,6 +173,25 @@ def _enforce_overwrite_gate(action: str, decision: dict, dst_existed: bool) -> N
         )
 
 
+def _enforce_create_overwrite_gate(action: str, decision: dict, target_existed: bool) -> None:
+    """P2-4: CREATE onto an existing file silently clobbers it. policy marks CREATE
+    as not requiring confirmation (it presumes CREATE = new file), but if the
+    target already exists the operation is effectively an overwrite and must not
+    proceed without explicit consent. Refuse unless ``confirmed: true``.
+
+    Round 2: strict boolean (``is True``); see _enforce_confirmation_gate.
+    """
+    if action != "CREATE" or not target_existed:
+        return
+    if decision.get("confirmed") is not True:
+        raise ConfirmationRequiredError(
+            "CREATE target already exists; refusing to overwrite (would lose the "
+            "existing note's content). Re-run with 'confirmed: true' (strict boolean) "
+            "in the decision JSON (apply) or --confirmed (CRUD) AFTER obtaining "
+            "explicit user consent, or use UPDATE instead."
+        )
+
+
 def _hash_or_none(p: Path) -> "str | None":
     return sha256_file(p) if p.exists() else None
 
@@ -202,7 +222,7 @@ def _write_create(target: Path, content: str, meta: dict) -> str:
         tags=meta.get("tags") or [],
         outline=meta.get("outline") or [],
     ))
-    target.write_text(body, encoding="utf-8")
+    write_text_preserve(target, body)
     return sha256_file(target)
 
 
@@ -212,18 +232,18 @@ def _write_update(target: Path, content: str, meta: dict) -> str:
         change_summary=meta.get("change_summary", ""),
         tags=meta.get("tags") or [],
         outline=meta.get("outline") or [],
-        created=fm.split_frontmatter(target.read_text(encoding="utf-8"))[0].get("created")
+        created=fm.split_frontmatter(read_text_preserve(target))[0].get("created")
         if target.exists() else None,
     ))
-    target.write_text(body, encoding="utf-8")
+    write_text_preserve(target, body)
     return sha256_file(target)
 
 
 def _write_append(target: Path, content: str) -> str:
-    existing = target.read_text(encoding="utf-8") if target.exists() else ""
+    existing = read_text_preserve(target) if target.exists() else ""
     if existing and not existing.endswith("\n"):
         existing += "\n"
-    target.write_text(existing + content, encoding="utf-8")
+    write_text_preserve(target, existing + content)
     return sha256_file(target)
 
 
@@ -350,6 +370,9 @@ def apply_decision(decision: dict) -> dict:
 
     # ---- P1-2: refuse MOVE/RENAME overwrite without explicit consent ----
     _enforce_overwrite_gate(action, decision, dst_existed)
+
+    # ---- P2-4: refuse CREATE onto an existing file without explicit consent ----
+    _enforce_create_overwrite_gate(action, decision, targets[0].exists() if targets else False)
 
     # ---- Hash Check 1 ----
     if "_before_hash" in decision:
@@ -494,15 +517,31 @@ def _mutate(
     if action == "MERGE":
         absorbed = Path(decision["_absorbed"])
         survivor = Path(decision["_survivor"])
-        merged = survivor.read_text(encoding="utf-8")
-        if merged and not merged.endswith("\n"):
-            merged += "\n"
+        survivor_text = read_text_preserve(survivor)
+        # survivor_text starts with its frontmatter; keep only the body for merging,
+        # then re-inject refreshed frontmatter afterwards.
+        survivor_fm, survivor_body = fm.split_frontmatter(survivor_text)
+        if survivor_body and not survivor_body.endswith("\n"):
+            survivor_body += "\n"
         # Strip the absorbed note's frontmatter before appending — otherwise a
         # second '---' block lands inside the survivor body and Obsidian renders
         # the merged note as malformed (frontmatter shown as plain text).
-        absorbed_body = fm.split_frontmatter(absorbed.read_text(encoding="utf-8"))[1]
-        merged += "\n" + absorbed_body.lstrip("\n")
-        survivor.write_text(merged, encoding="utf-8")
+        absorbed_body = fm.split_frontmatter(read_text_preserve(absorbed))[1]
+        merged_body = survivor_body + "\n" + absorbed_body.lstrip("\n")
+        # P2-7: refresh frontmatter (bump `updated`, note the merge in change_summary)
+        # rather than leaving the survivor's stale metadata on the merged note.
+        # Preserve the survivor's existing summary/tags/outline unless the decision
+        # explicitly overrides them — merging must not blank out prior metadata.
+        merged = fm.ensure_frontmatter(
+            merged_body,
+            fm.build_frontmatter(
+                summary=meta.get("summary") or str(survivor_fm.get("summary") or ""),
+                change_summary=meta.get("change_summary", "") or "merged: " + str(absorbed.name),
+                tags=meta.get("tags") or list(survivor_fm.get("tags") or []),
+                outline=meta.get("outline") or list(survivor_fm.get("outline") or []),
+            ),
+        )
+        write_text_preserve(survivor, merged)
         rewrite_backlinks(backlink_files, old_name, new_name)
         absorbed.unlink()
         after = [None, sha256_file(survivor)]
@@ -518,7 +557,7 @@ def cmd_read(path: str) -> str:
     p = vault.resolve(path)
     if not p.exists():
         raise FileNotFoundError(f"Note not found: {p}")
-    return p.read_text(encoding="utf-8")
+    return read_text_preserve(p)
 
 
 def cmd_search(query: str, top: int = 10, content_only: bool = False) -> List[dict]:
@@ -533,7 +572,7 @@ def cmd_search(query: str, top: int = 10, content_only: bool = False) -> List[di
         if not content_only and q in p.name.lower():
             score += 5
         try:
-            text = p.read_text(encoding="utf-8")
+            text = read_text_preserve(p)
         except Exception:
             text = ""
         # simple relevance: count case-insensitive occurrences
@@ -599,7 +638,7 @@ def _build_decision_from_args(args) -> dict:
     content_file = getattr(args, "content_file", None)
     if content_file:
         # byte-exact path: file content is written verbatim, NO escape decoding
-        content = Path(content_file).read_text(encoding="utf-8")
+        content = read_text_preserve(content_file)
     else:
         # inline --content: shell single/double quotes leave \n literal, so decode
         # the common C-style escapes here to keep multiline markdown correct.
@@ -635,7 +674,8 @@ def main(argv: "list[str] | None" = None) -> int:
     p_search.add_argument("--top", type=int, default=10)
     p_search.add_argument("--content-only", action="store_true")
 
-    def _add_write(name: str, help_: str, action: str, *, needs_confirmed: bool = False):
+    def _add_write(name: str, help_: str, action: str, *,
+                   needs_confirmed: bool = False, confirmed_help: str = ""):
         sp = sub.add_parser(name, help=help_)
         sp.add_argument("target")
         sp.add_argument("--content", default="")
@@ -646,13 +686,18 @@ def main(argv: "list[str] | None" = None) -> int:
         if needs_confirmed:
             sp.add_argument(
                 "--confirmed", action="store_true",
-                help="required — attests the user explicitly consented to this "
-                     "modification of an existing note (per policy matrix)",
+                help=confirmed_help or "required — attests the user explicitly "
+                     "consented to this modification of an existing note (per policy matrix)",
             )
         sp.set_defaults(action=action, _build=True)
         return sp
 
-    _add_write("create", "Create a new note (frontmatter injected)", "CREATE")
+    # P2-4: CREATE only requires --confirmed when the target already exists
+    # (overwrite); a brand-new file still needs no confirmation.
+    _add_write("create", "Create a new note (frontmatter injected)", "CREATE",
+               needs_confirmed=True,
+               confirmed_help="required only if the target already exists — attests "
+                               "explicit consent to overwrite the existing note")
     # P2-8: APPEND/UPDATE require confirmation per policy.RULES (requires_confirmation=True)
     _add_write("append", "Append content to a note (requires confirmation)", "APPEND",
                needs_confirmed=True)
@@ -701,6 +746,16 @@ def main(argv: "list[str] | None" = None) -> int:
     p_prep.set_defaults(action="PREPARE")
 
     args = parser.parse_args(argv)
+
+    # P2-5: refuse every note operation if the vault is not configured. The
+    # DEFAULT_VAULT fallback in vault.py is a runtime safety net only; operating
+    # on it silently violates the pre-flight rule (SKILL.md: unset means stop).
+    # prepare/apply also hit this because they resolve targets via vault.resolve.
+    if not config_store.is_vault_configured():
+        _emit({"error": "vault_not_configured",
+               "message": "vault_path is not set. Run `python3 scripts/config.py set "
+                          "vault_path <abs/path>` before any note operation."})
+        return 10
 
     if args.cmd == "read":
         result, code = _run(cmd_read, args.target)

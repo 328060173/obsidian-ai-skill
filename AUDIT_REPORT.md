@@ -379,3 +379,55 @@ CRUD 基础(read/search/create/append/update)、`\n` 转义解码、`--content-f
 ## 建议进入第五轮审计
 
 是,作为发布前最终核验。重点:验证 P2-8 的 policy 单一真源在边界(未知 action、policy.py 自身被改动)下的行为;确认 SKILL.md 与代码完全一致;复核剩余 5 个 P2 是否需在发布前修(建议至少修 P2-5 vault 未配置 gate,属安全前置);P3 处置。
+
+---
+
+# 第五轮修复(2026-08-08)
+
+> 原始审计结论保持不变。本节记录剩余 5 个 P2(P2-3 / P2-4 / P2-5 / P2-6 / P2-7)的修复与回归。
+> 修复范围严格限定这五项,未碰 P0/P1 机制、未增加新功能、未动 README.md。
+
+## 修改的文件(4 个)
+
+| 文件 | 改动 |
+|------|------|
+| `scripts/util.py` | P2-3:新增 `read_text_preserve`(`newline=""` 保留行尾)与 `write_text_preserve` |
+| `scripts/execute.py` | P2-3:所有 vault 笔记读写改用 preserve helper;P2-4:`_enforce_create_overwrite_gate`(CREATE 覆盖需确认)+ create 子命令加可选 `--confirmed`;P2-5:`main` 入口 gate `is_vault_configured`(exit 10);P2-7:MERGE 刷新 survivor frontmatter(updated/change_summary,保留 summary/tags/outline) |
+| `scripts/diff.py` | P2-3:`_current_lines` 用 preserve;P2-6:`--content` 调 `decode_escapes`,`--content-file` 用 preserve |
+| `scripts/analyze.py` | P2-3:`gather_candidates` body 读取用 preserve |
+
+## 每个 P2 的修复方式
+
+- **P2-3 CRLF 完整性**:新增 `read_text_preserve`/`write_text_preserve`(`open(newline="")` 禁用 universal-newline 翻译),替换 execute/diff/analyze 所有 vault 笔记读写。decision-file JSON 读取保持 `read_text`(JSON 换行无碍)。实测 CRLF `\r` 计数经 create→update→read 往返全保留。
+- **P2-4 CREATE 静默覆盖**:新增 `_enforce_create_overwrite_gate`——CREATE 时若 target 已存在,要求 `confirmed:true`(strict bool),否则 exit 8。CRUD `create` 加可选 `--confirmed`(仅覆盖时 gate 才检查;新建文件无需)。apply 路径同理。不修改 policy 矩阵(CREATE 仍 `requires_confirmation=False`),只在代码层防覆盖。
+- **P2-5 vault 未配置 gate**:`main` 入口对所有命令(read/search/create/.../prepare/apply)先 `config_store.is_vault_configured()` 检查,未配置 → `{"error":"vault_not_configured"}` exit 10,不再静默回退 DEFAULT_VAULT。
+- **P2-6 diff `\n` 解码**:`diff.py --content` 调 `decode_escapes`(与 execute 一致),`--content-file` 用 `read_text_preserve`(字节精确)。diff 现忠实反映 execute 将写入的内容。
+- **P2-7 MERGE frontmatter**:MERGE 拆出 survivor body + absorbed body 拼接后,经 `fm.ensure_frontmatter` 重新注入 frontmatter:`updated` 刷为今天,`change_summary` 记 `merged: <absorbed>`;`summary`/`tags`/`outline` 保留 survivor 原值(decision 未显式覆盖时)。rollback 后完整恢复原 frontmatter。
+
+## 回归测试(隔离 /tmp vault 实测)
+
+`python3 -m compileall scripts/` ✓。
+
+| # | 测试 | 结果 |
+|---|------|------|
+| F5-1 | CRLF create→update→read 往返(`\r` 计数 3→2→2) | ✓ 全保留 |
+| F5-2 | CREATE 覆盖(无 confirmed) | ✓ exit 8,原内容保留 |
+| F5-2b | `create --confirmed` 覆盖放行;新建不带 flag 正常 | ✓ |
+| F5-2b | apply CREATE 覆盖无 confirmed 拒 / 有 confirmed 放行 | ✓ |
+| F5-3 | vault 未配置 read/create | ✓ exit 10 `vault_not_configured` |
+| F5-4 | diff `--content` 解码 `\n`(真换行,非字面) | ✓ |
+| F5-5 | MERGE 刷新 frontmatter(`change_summary: merged: abs.md`,单 frontmatter 块) | ✓ |
+| F5-5b | MERGE 保留 survivor summary/tags + rollback 恢复 | ✓ drift=0,frontmatter 完整恢复 |
+| F5-6 | 高风险未确认拒绝 + MOVE rollback | ✓ exit 8 / drift=0 |
+| F5-7 | 多行/中文/emoji/表格 + 路径穿越 | ✓ 字面 `\n`=0 / vault_error |
+| F5-8 | 全量回归(CRUD/UPDATE rollback/AI 自签经 plan 被剥) | ✓ 全过 |
+
+## 修复后状态
+
+- **P0:0** · **P1:0** · **P2:0**(全部 9 项已修)· **P3:9**(未动,优化项)
+- **总分**:72 / 100(较第四轮 +10:数据完整性 + 安全前置 + 文档一致性)
+- **Release Status**: **RELEASE WITH FIXES** — P0/P1/P2 全部清零,核心安全、确认门、数据完整性、rollback、错误处理、文档同步均经实测验证。剩余 9 个 P3 均为非阻塞性优化(无 LICENSE / 无测试 / `.gitignore` 缺项 / 死代码 / stdlib 解析器限制 / AI 层措辞等),可在发布后清理。
+
+## 建议进入第六轮审计
+
+是,作为发布前最终验收。重点:全量回归矩阵(CREATE/APPEND/UPDATE/MERGE/MOVE/RENAME/DELETE 各做 V1→V2→rollback→V1 + CRLF/代码块/wikilink 完整性)、P2-4 create `--confirmed` 在两阶段流程中的语义、P3 是否需在发布前处置(建议至少补 LICENSE 与 `.gitignore` 缺项)。若第六轮无 P0/P1/P2,可升级为 RELEASE。

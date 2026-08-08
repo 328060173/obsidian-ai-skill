@@ -74,3 +74,29 @@ def decode_escapes(s: str) -> str:
     Leaves everything else (including real newlines and non-ASCII) untouched.
     """
     return _ESCAPE_RE.sub(lambda m: _ESCAPE_MAP[m.group(1)], s)
+
+
+def read_text_preserve(path: Union[str, Path]) -> str:
+    """Read a vault note as text, preserving original line endings (P2-3).
+
+    ``Path.read_text`` uses universal-newline mode by default, translating
+    ``\\r\\n`` → ``\\n`` and ``\\r`` → ``\\n``. That silently rewrites Windows
+    notes on every read-modify-write cycle, producing spurious whole-file diffs
+    and corrupting CRLF content. ``newline=""`` disables translation so the
+    bytes' original line endings survive. UTF-8 decoding still happens.
+    """
+    p = Path(path)
+    with p.open("r", encoding="utf-8", newline="") as f:
+        return f.read()
+
+
+def write_text_preserve(path: Union[str, Path], text: str) -> None:
+    """Write text preserving the line endings already in ``text`` (P2-3).
+
+    ``Path.write_text`` translates ``\\n`` → ``os.linesep`` on write (Windows
+    → ``\\r\\n``), which would alter content the caller crafted with explicit
+    ``\\n``. ``newline=""`` disables that translation so bytes round-trip.
+    """
+    p = Path(path)
+    with p.open("w", encoding="utf-8", newline="") as f:
+        f.write(text)

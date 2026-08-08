@@ -24,13 +24,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import frontmatter as fm  # noqa: E402
 import vault  # noqa: E402
+from util import decode_escapes, read_text_preserve  # noqa: E402
 
 
 def _current_lines(target: str) -> list:
     p = vault.resolve(target)
     if not p.exists():
         return []
-    return p.read_text(encoding="utf-8").splitlines(keepends=True)
+    # P2-3: preserve original line endings so CRLF notes diff faithfully
+    return read_text_preserve(p).splitlines(keepends=True)
 
 
 def _proposed_lines(content: str) -> list:
@@ -78,9 +80,13 @@ def main(argv: "list[str] | None" = None) -> int:
             parser.error("target is required (or pass --decision-file).")
         target = args.target
         if args.content_file:
-            proposed = Path(args.content_file).read_text(encoding="utf-8")
+            # byte-exact, no escape decoding (mirrors execute.py --content-file)
+            proposed = read_text_preserve(args.content_file)
         else:
-            proposed = args.content or ""
+            # P2-6: decode \n/\t/\r so the diff matches what execute would write
+            # from the same inline --content string (otherwise the diff shows
+            # literal \n while the note gets real newlines).
+            proposed = decode_escapes(args.content or "")
 
     sys.stdout.write(render_diff(target, proposed))
     if not render_diff(target, proposed).endswith("\n"):
